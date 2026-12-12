@@ -6,6 +6,15 @@ Implements the **Unified Device Control Protocol v1 (`UDCP v1`)** (air-gapped/di
 
 > Pre-built firmware images (`thingino-wyze_bulbcam_t41nq_gc3003a_atbm6062s.bin`, `rootfs.squashfs`, `uImage`, and `SHA256SUMS`) are published under **[GitHub Releases](https://github.com/siujacky/wyze_bulb_gpl_firmware/releases)**.
 
+## Documentation Index
+
+| Document | Contents |
+|---|---|
+| **[Engineering Handover (`docs/HANDOVER.md`)](docs/HANDOVER.md)** | Hardware profile, verified GPIO/PWM pinout, RAM & 16 MiB SPI NOR map, architecture diagram, build/test/flash/release runbook, and roadmap |
+| **[Lessons Learned (`docs/LESSONS_LEARNED.md`)](docs/LESSONS_LEARNED.md)** | Hardware bring-up & debugging playbook: Zbit flash, ATBM6062S 1.8 V SDIO, GC3003A IR-cut, OpenIMP NAL pack splitting, 7.0× MXUv3 NNA, and real-time UI boxes |
+| **[GPL & License Compliance (`GPL_COMPLIANCE.md`)](GPL_COMPLIANCE.md)** | Complete SBOM, open-source component licenses, removed proprietary vendor binaries, and GPL §3 notice |
+| **[Upstream PR Patches (`patches/upstream_pr/UPSTREAM_PATCHES.md`)](patches/upstream_pr/UPSTREAM_PATCHES.md)** | Clean upstream patches for `Lu-Fi/openimp` (`next`) and `Lu-Fi/open-tx-isp` |
+
 ---
 
 ## Hardware Secure Boot Notice
@@ -45,6 +54,9 @@ Implements the **Unified Device Control Protocol v1 (`UDCP v1`)** (air-gapped/di
 ```text
 wyze_bulb_gpl_firmware/
 ├── board/wyze_bulbcam_t41nq_gc3003a_atbm6062s/  # Thingino defconfig (ISP_OPEN=y), .dtsi, thingino.json, prudynt.json, uenv.txt
+├── docs/
+│   ├── HANDOVER.md                              # Complete engineering handover, pinout, memory/MTD map & release runbook
+│   └── LESSONS_LEARNED.md                       # Hardware bring-up, OpenIMP, 7x MXUv3 NNA & real-time Web UI lessons learned
 ├── patches/
 │   ├── openimp/                                 # MIT OpenIMP T40/T41 Annex-B NAL pack-splitting patch (stock IMP ABI)
 │   ├── upstream_pr/                             # Upstream-ready PR patches & notes for Lu-Fi/openimp & Lu-Fi/open-tx-isp

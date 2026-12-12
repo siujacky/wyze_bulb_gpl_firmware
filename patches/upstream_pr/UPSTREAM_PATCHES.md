@@ -12,7 +12,7 @@ This directory contains clean, upstream-ready patches discovered and live-verifi
 - **Fix:** Adds `p2_fill_t4x_packs()` for `PLATFORM_T41` / `PLATFORM_T40` to split 4-byte Annex-B start codes (`00 00 00 01`) into separate `IMPEncoderPack` entries (supporting both H.264/AVC and H.265/HEVC, falling back cleanly to 1 pack for JPEG or non-Annex-B buffers) while preserving `raw->timestamp` verbatim and setting `frameEnd = true` on the final pack.
 - **Hardware Verification (T41NQ + GC3003A + `prudynt-t`):**
   - Before patch: `/ch0.mp4` and `/ch1.mp4` returned `503 codec config unavailable` (`0` frames delivered), even though `OPENIMP_T41_DUMP_FIRST_AU` confirmed valid `SPS + PPS + IDR` bytes (`35.5 KB` 1080p, `20.6 KB` 360p).
-  - After patch: Both `ch0` (1920×1080 H.264 + AAC) and `ch1` (640×360 H.264 + AAC) stream continuously with `0` stalls, valid ISO BMFF `avcC` (`SPS` + `PPS`) + `mp4a`, and strictly monotonic `15 fps` PTS (`non_monotonic = 0`).
+  - After patch: Both `ch0` (1920×1080 H.264 + AAC) and `ch1` (640×360 H.264 + AAC) stream continuously with **`0` stalls** during 20 s SD + 15 s HD simultaneous soak (even with dual-core MXUv3 NNA AI running at ~2–3 FPS), authenticated RTSP `:554/ch0` & `/ch1` return `RTSP/1.0 200 OK` with valid `sprop-parameter-sets`, VPU1 hardware JPEGs work on both `ch0` (`~231 KB`) and `ch1` (`~26 KB`), and PTS is strictly monotonic (`non_monotonic = 0`).
 
 ---
 
