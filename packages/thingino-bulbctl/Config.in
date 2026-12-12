@@ -1,0 +1,7 @@
+config BR2_PACKAGE_THINGINO_BULBCTL
+	bool "thingino-bulbctl (Wyze Bulb Cam lighting & GPIO controller)"
+	help
+	  Zero-shell C99 hardware controller (/usr/sbin/wyze-bulb-ctl) for the
+	  Wyze Bulb Cam (T41NQ): E26 white LED PWM/GPIO dimming, IR 850nm +
+	  IR-cut coil pulse control, status LEDs (GPIO 38/39), deterrent siren
+	  via Speaker PA (GPIO 63), and read-only hardware diagnostics.

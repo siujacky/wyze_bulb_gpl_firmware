@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Hardened factory reset following C:\cctv-framework\docs\FLEET_PLAYBOOK.md:
+# Explicitly stops S99fusslink & S30dropbear, scrubs persistent Wi-Fi/SSH/UI/USB/console
+# credentials & configs, resets wpa_supplicant.conf back to clean Setup AP state,
+# restores DHCP network defaults, syncs flash, and schedules a clean reboot when --delayed.
+
+ROOT="${WYZE_API_ROOT:-}"
+DELAYED=0
+[ "${1:-}" = "--delayed" ] && DELAYED=1
+
+if [ -z "$ROOT" ]; then
+	[ -x /etc/init.d/S99fusslink ] && /etc/init.d/S99fusslink stop >/dev/null 2>&1 || true
+	[ -x /etc/init.d/S30dropbear ] && /etc/init.d/S30dropbear stop >/dev/null 2>&1 || true
+	killall thingino-fusslink >/dev/null 2>&1 || true
+fi
+
+rm -f "${ROOT}/etc/fusslink.conf" \
+      "${ROOT}/etc/fusslink_ca.pem" \
+      "${ROOT}/etc/wyze-bulb-pw.set" \
+      "${ROOT}/etc/wyze-bulb-wifi.conf" \
+      "${ROOT}/etc/wyze-bulb-net.conf" \
+      "${ROOT}/etc/wyze-bulb-ui.conf" \
+      "${ROOT}/etc/wyze-bulb-ssh.conf" \
+      "${ROOT}/etc/wyze-usb-storage.conf" \
+      "${ROOT}/etc/wyze-console-auth.conf" \
+      "${ROOT}/etc/dropbear/authorized_keys" \
+      "${ROOT}/root/.ssh/authorized_keys" \
+      "${ROOT}/overlay/etc/wpa_supplicant.conf" \
+      "${ROOT}/overlay/etc/wpa_supplicant.preset_fallback"
+rm -rf "${ROOT}/run/fusslink" "${ROOT}/run/wyze-bulb"
+mkdir -p "${ROOT}/run/wyze-bulb" "${ROOT}/etc" "${ROOT}/etc/network/interfaces.d" "${ROOT}/etc/default"
+
+# Reset wpa_supplicant.conf to clean unconfigured Setup AP template
+cat > "${ROOT}/etc/wpa_supplicant.conf" <<'EOF'
+ctrl_interface=/var/run/wpa_supplicant
+ap_scan=1
+
+network={
+  key_mgmt=NONE
+}
+EOF
+
+# Restore DHCP-only Wi-Fi interface and empty default resolv.conf (local router DHCP DNS)
+cat > "${ROOT}/etc/network/interfaces.d/wlan0" <<'EOF'
+auto wlan0
+iface wlan0 inet dhcp
+	dhcp-v6-enabled true
+EOF
+: > "${ROOT}/etc/default/resolv.conf"
+
+if [ -z "$ROOT" ]; then
+	if command -v jct >/dev/null 2>&1 && [ -f /etc/thingino.json ]; then
+		jct /etc/thingino.json set fusslink.enabled false >/dev/null 2>&1 || true
+		jct /etc/thingino.json set wlan.ssid "" >/dev/null 2>&1 || true
+		jct /etc/thingino.json set wlan.pass "" >/dev/null 2>&1 || true
+	fi
+	sync
+	if [ "$DELAYED" = "1" ]; then
+		( sleep 2; sync; reboot ) </dev/null >/dev/null 2>&1 &
+	else
+		reboot
+	fi
+fi
+exit 0

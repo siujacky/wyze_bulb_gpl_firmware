@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Configure Wyze Bulb Cam T41NQ hardware IO power domains and ATBM6062-S40 reset
+# BEFORE S09mmc probes ingenic_sdhci_sdio (msc1 @ 0x13070000).
+
+# shellcheck source=/dev/null
+. /etc/init.d/lib-log
+
+start() {
+	log -c 15 "Configuring Wyze Bulb Cam IO domains, sensor MCLK drive & Wi-Fi reset"
+	if command -v devmem >/dev/null 2>&1; then
+		# T41 PAGPDCRS (0x10010104) bit 3 selects 1.8V IO domain for Port C (msc1 SDIO)
+		devmem 0x10010104 32 0x8 >/dev/null 2>&1 || true
+		# Stock Wyze Port A drive strengths (absent from Thingino U-Boot):
+		# - PA6..PA14, PA16..PA19 (0x000f7fc0; includes PA12/PA13 I2C0 and PA18 sensor RST): drive 3 (4.8 mA)
+		# - PA15 (MCLK0, 0x8000): drive 4 (6.4 mA, stock app_init.sh) — required across the FPC flex cable
+		#   to clock the GC3003A CMOS sensor so it answers on i2c-0 @ 0x37.
+		devmem 0x10010134 32 0x000f7fc0 >/dev/null 2>&1 || true
+		devmem 0x10010144 32 0x000f7fc0 >/dev/null 2>&1 || true
+		devmem 0x10010138 32 0x8000 >/dev/null 2>&1 || true
+		devmem 0x10010148 32 0x8000 >/dev/null 2>&1 || true
+		devmem 0x10010154 32 0x8000 >/dev/null 2>&1 || true
+		devmem 0x100101a8 32 0x8000 >/dev/null 2>&1 || true
+		# Defensive I2C0 SDA (PA12, bit 12) recovery if a soft reboot interrupted an active sensor read
+		papin=$(devmem 0x10010000 32 2>/dev/null || echo "")
+		if [ -n "$papin" ] && [ $(( papin & 0x1000 )) -eq 0 ] && command -v gpio-diag >/dev/null 2>&1; then
+			log -c 15 "I2C0 SDA (PA12) held low across reboot; running 16-clock bus recovery"
+			if command -v sinfo >/dev/null 2>&1; then
+				sinfo -b 0 -m 0 -r -1 -p -1 open gc3003a >/dev/null 2>&1 || true
+			fi
+			gpio-diag mode PA12 in >/dev/null 2>&1 || true
+			_i=0
+			while [ "$_i" -lt 16 ]; do
+				gpio-diag mode PA13 out0 >/dev/null 2>&1 || true
+				usleep 200
+				gpio-diag mode PA13 out1 >/dev/null 2>&1 || true
+				usleep 200
+				_i=$((_i + 1))
+			done
+			gpio-diag mode PA12 func1 >/dev/null 2>&1 || true
+			gpio-diag mode PA13 func1 >/dev/null 2>&1 || true
+			if command -v sinfo >/dev/null 2>&1; then
+				sinfo -b 0 -m 0 -r -1 -p -1 release >/dev/null 2>&1 || true
+			fi
+		fi
+	fi
+	# Clean power-on reset pulse on ATBM6062-S40 (PC8 = GPIO 72)
+	if command -v gpio >/dev/null 2>&1; then
+		gpio set 72 0 >/dev/null 2>&1 || true
+		usleep 100000
+		gpio set 72 1 >/dev/null 2>&1 || true
+		usleep 200000
+	fi
+}
+
+case "$1" in
+	start|restart) start ;;
+	stop) true ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
+
+exit 0

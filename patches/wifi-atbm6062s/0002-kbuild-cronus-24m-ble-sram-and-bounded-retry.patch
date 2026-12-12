@@ -1,0 +1,121 @@
+From: Wyze Bulb Cam GPL Maintainers
+Subject: [PATCH] atbm6062s: fix Cronus 24MHz DPLL, enable BLE SRAM download, bound FW retries
+
+1. Fix Kbuild.4.4 typo `CONFIG_CRONUS ?= $(CONFIG_ATBM606x_WIFI6)` ->
+   `$(CONFIG_ATBM606x)` so `PROJ_TYPE=CRONUS` and `DPLL_CLOCK=DPLL_CLOCK_24M`
+   are actually passed to the compiler (matching Wyze Bulb Cam's 24 MHz XTAL).
+2. Enable and export `BLEPLATFORM=y` and `BLE=y` so `CONFIG_ATBM_BLE_CODE_SRAM`
+   is compiled in and `fwio.c` downloads the 64 KiB BLE SRAM (`0x09022000`)
+   from `cronus_SDIO_24M_SDIO_svn19514_WiFiBLEComb_DCDC.bin`.
+3. Bound `reload_fw` (`hal_apollo/main.c`), `loadfw` (`hal_apollo/fwio.c`),
+   and the `0x16101028 == 5` readiness poll (`hal_apollo/hwio_sdio.c`) so
+   Wi-Fi probe failure or bus races cannot hang boot or wedge the kernel.
+
+Live-verified on Wyze Bulb Cam (T41NQ + ATBM6062-S40) via COM52:
+`DPLL_CLOCK=24`, BLE SRAM loaded, `WSM init done`, `wlan0` UP + 2.4 GHz scan.
+
+Signed-off-by: Wyze Bulb Cam GPL Maintainers
+---
+--- a/Kbuild.4.4
++++ b/Kbuild.4.4
+@@ -34,7 +34,9 @@
+ BASETUP        ?= $(CONFIG_ATBM_FUNC_DRIVER_SETUP_AMPDU_WIFI6)
+ COUNTRY_CODE   ?= $(CONFIG_CPTCFG_CFG80211_COUNTRY_CODE_WIFI6)
+ COUNTRY_VAL    ?= $(CONFIG_ATBM_DEFAULT_COUNTRY_CODE_WIFI6)
+-CONFIG_CRONUS  ?= $(CONFIG_ATBM606x_WIFI6)
++CONFIG_CRONUS  ?= $(CONFIG_ATBM606x)
++BLEPLATFORM    ?= y
++BLE            ?= y
+ SDIO_HOST      ?= $(CONFIG_ATBM_SDIO_MMCx_WIFI6)
+ CUSTORMSPECIAL ?= y
+ SENDSPECIAL_MGMT ?= y
+@@ -45,7 +47,7 @@
+ export SDIO_BUS USB_BUS SPI_BUS MODULES_NAME FW IF1NAME IF2NAME
+ export USBVID USBPID SDIOVID SDIOPID MODDRVNAME PLFDEVNAME MODPMSTAYAWK
+ export SAEAUTHEN P2PENABLE LOAD_FW_H BRIDGE MONITOR NOTXCONFIRM MODULEFS DEVCTRL
+-export PRI_IE BASETUP COUNTRY_CODE COUNTRY_VAL CONFIG_CRONUS
++export PRI_IE BASETUP COUNTRY_CODE COUNTRY_VAL CONFIG_CRONUS BLEPLATFORM BLE
+ ATBM_WIFI__EXT_CCFLAGS = -DATBM_WIFI_PLATFORM=0
+ export CUSTORMSPECIAL SENDSPECIAL_MGMT MULT_NAME ATBM_MAKEFILE_SUB SDIO_HOST
+ export ATBM_WIFI__EXT_CCFLAGS
+--- a/hal_apollo/main.c
++++ b/hal_apollo/main.c
+@@ -1834,6 +1834,8 @@
+ 		atbm_printk_err("rev and xmit init err\n");
+ 		goto err1;
+ 	}
++	{
++	int reload_fw_cnt = 0;
+ 	atomic_set(&hw_priv->atbm_pluged,1);
+ reload_fw:
+ 	err = atbm_load_firmware(hw_priv);
+@@ -1864,8 +1866,8 @@
+ 			if(loop++>100){
+ 				atbm_printk_init(" wsm_startup_done timeout ERROR !!\n");		
+ 				atbm_monitor_pc(hw_priv);
+-				if(hw_priv->sbus_ops->sbus_reset_chip){
+-						atbm_printk_err("reload fw\n");
++				if(hw_priv->sbus_ops->sbus_reset_chip && ++reload_fw_cnt < 3){
++						atbm_printk_err("reload fw (%d/3)\n", reload_fw_cnt);
+ 						if(hw_priv->sbus_ops->irq_unsubscribe)
+ 							hw_priv->sbus_ops->irq_unsubscribe(hw_priv->sbus_priv);
+ 						hw_priv->sbus_ops->sbus_reset_chip(hw_priv->sbus_priv);
+@@ -1877,6 +1879,7 @@
+ 			}
+ 		}
+ 	}
++	}
+ 
+ #if 1
+ 		chip_flag = atbmwifi_efuse_read_chip_flag();	
+--- a/hal_apollo/fwio.c
++++ b/hal_apollo/fwio.c
+@@ -560,6 +560,7 @@
+ #endif//
+ 	const struct firmware *firmware = NULL;
+ 	struct firmware_altobeam fw_altobeam;
++	int loadfw_cnt = 0;
+ loadfw:
+ 	//u32 testreg_uart;
+ #ifdef START_DCXO_CONFIG
+@@ -696,7 +697,7 @@
+ 
+ error:
+ 	if (ret<0){
+-		if(atbm_reset_lmc_cpu(priv) == 0)
++		if(++loadfw_cnt < 3 && atbm_reset_lmc_cpu(priv) == 0)
+ 			goto loadfw;
+ 	}
+ 	if (firmware)
+--- a/hal_apollo/hwio_sdio.c
++++ b/hal_apollo/hwio_sdio.c
+@@ -1012,9 +1012,24 @@
+-	do{
+-		ret = atbm_direct_read_reg_32(hw_priv,0x16101028,&val32);
+-		if(val32 == 5){
+-			break;
++	{
++		int wait_ready = 0;
++		int err_cnt = 0;
++		do{
++			val32 = 0;
++			ret = atbm_direct_read_reg_32(hw_priv,0x16101028,&val32);
++			if(ret == 0 && val32 == 5){
++				break;
++			}
++			if(ret < 0 && ++err_cnt >= 5){
++				break;
++			}
++			msleep(10);
++		}while(++wait_ready < 200);
++		if(val32 != 5){
++			atbm_printk_err("%s: wait 0x16101028==5 timeout (ret=%d val=0x%x)\n",
++				__func__, ret, val32);
++			ret = -ETIMEDOUT;
++			goto out;
+ 		}
+-	}while(1);
++	}
+ retry:
+ 	/* Read CONFIG Register Value - We will read 32 bits */
+ 	ret = atbm_reg_read_32(hw_priv, ATBM_HIFREG_CONFIG_REG_ID, &val32);

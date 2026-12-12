@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Respawn helper for UART serial console (/dev/console / ttyS1).
+# Passwordless root shell by default; enforces login prompt when enabled via
+# Web UI (Remote Access -> Serial Console Login) or `console-auth on`.
+
+CONF_FILE="/etc/wyze-console-auth.conf"
+require_login=0
+if [ -f "$CONF_FILE" ]; then
+	v=$(awk -F= '$1 == "auth" { print $2; exit }' "$CONF_FILE" | tr -d '\r\n')
+	[ "$v" = "1" ] && require_login=1
+fi
+
+if [ "$require_login" = "1" ]; then
+	exec /sbin/getty -L console 0 vt100
+else
+	export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/tmp"
+	export HOME="/root"
+	export TERM="vt100"
+	export debug=1
+	export PS1='\h:\w# '
+	exec /sbin/getty -n -l /bin/sh -L console 0 vt100
+fi

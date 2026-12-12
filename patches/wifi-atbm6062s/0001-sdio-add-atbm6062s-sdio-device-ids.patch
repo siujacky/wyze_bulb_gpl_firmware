@@ -1,0 +1,24 @@
+From: Wyze Bulb Cam Thingino GPL Port
+Subject: [PATCH] hal_apollo/apollo_sdio: add ATBM6062S SDIO device IDs
+
+Expand the ATBM606x SDIO match table beyond the legacy 2-entry table so
+ATBM6062-S40 / ATBM6062S variants (0x007a:0x6051, 0x007a:0x6011,
+0x007a:0x6258, 0x007a:0x6052, 0x02d0:0x6c00, 0x02d0:0x6258,
+0x02d0:0x6051) bind cleanly on Ingenic T41NQ msc1 (0x13070000).
+
+Signed-off-by: Wyze Bulb Cam GPL Port <gpl@local>
+---
+--- a/hal_apollo/apollo_sdio.c	2026-12-10 22:40:00.071403058 -0600
++++ b/hal_apollo/apollo_sdio.c	2026-12-10 22:40:00.071403058 -0600
+@@ -208,6 +208,11 @@
+ static const struct sdio_device_id atbm_sdio_ids[] = {
+ 	{ SDIO_DEVICE(WIFI_SDIO_VID, WIFI_SDIO_PID) },
+ 	{ SDIO_DEVICE(WIFI_SDIO_VID, 0x6011) },
++	{ SDIO_DEVICE(WIFI_SDIO_VID, 0x6258) },
++	{ SDIO_DEVICE(WIFI_SDIO_VID, 0x6052) },
++	{ SDIO_DEVICE(0x02d0, 0x6c00) },
++	{ SDIO_DEVICE(0x02d0, 0x6258) },
++	{ SDIO_DEVICE(0x02d0, 0x6051) },
+ 	{ /* end: all zeroes */			},
+ };
+ 

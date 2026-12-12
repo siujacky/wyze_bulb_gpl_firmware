@@ -1,0 +1,32 @@
+{
+  "name": "fusslink",
+  "label": "Fuss-Cam Cloud",
+  "apiVersion": 1,
+  "nav": [
+    {
+      "section": "ddServices",
+      "position": "after:Home Assistant",
+      "items": [
+        {
+          "label": "Fuss-Cam Cloud",
+          "href": "/config-fusslink.html"
+        }
+      ]
+    }
+  ],
+  "scripts": [],
+  "styles": [],
+  "preview": {
+    "scripts": [],
+    "html": null
+  },
+  "featureFlags": {
+    "fusslink": true
+  },
+  "cgi": [
+    "/x/json-config-fusslink.cgi"
+  ],
+  "pages": [
+    "/config-fusslink.html"
+  ]
+}

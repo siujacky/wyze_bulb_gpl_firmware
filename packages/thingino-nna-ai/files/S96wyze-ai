@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Start/stop Ingenic T41 NNA (Mars) AI object detection daemon
+
+case "${1:-start}" in
+    start)
+        echo "Starting T41 NNA AI detection (Mars)"
+        # Pre-warm NNA hardware probe & start daemon in background if model present
+        (/usr/sbin/wyze-ai-ctl hw-info >/dev/null 2>&1; /usr/sbin/wyze-ai-ctl start >/dev/null 2>&1) &
+        ;;
+    stop)
+        echo "Stopping T41 NNA AI detection"
+        /usr/sbin/wyze-ai-ctl stop
+        ;;
+    restart)
+        /usr/sbin/wyze-ai-ctl restart
+        ;;
+    status)
+        /usr/sbin/wyze-ai-ctl status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

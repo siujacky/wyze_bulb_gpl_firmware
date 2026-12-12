@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usb-recv — Receive a binary file over USB/UART serial console (no SD card or Wi-Fi needed).
+# Used by host helper `tools/usb_send.py` via base64 framing + SHA-256 verification.
+#
+# Usage on camera: usb-recv <dest_path> <expected_bytes> <expected_sha256>
+
+set -u
+
+dest="${1:-}"
+exp_sz="${2:-}"
+exp_sha="${3:-}"
+
+if [ -z "$dest" ] || [ -z "$exp_sz" ] || [ -z "$exp_sha" ]; then
+	echo "Usage: usb-recv <dest_path> <expected_bytes> <expected_sha256>" >&2
+	exit 1
+fi
+
+case "$dest" in
+	*..* | /dev/* | /proc/* | /sys/*)
+		echo "USB_RECV_ERR unsafe_path"
+		exit 1
+		;;
+esac
+
+mkdir -p "$(dirname "$dest")"
+tmp="${dest}.recv.$$"
+rm -f "$tmp"
+
+echo "USB_RECV_READY"
+awk '/^END_USB_RECV$/ { exit } { print }' | base64 -d > "$tmp" 2>/dev/null
+rc=$?
+if [ "$rc" -ne 0 ] || [ ! -f "$tmp" ]; then
+	rm -f "$tmp"
+	echo "USB_RECV_ERR decode_failed"
+	exit 1
+fi
+
+got_sz=$(wc -c < "$tmp" | tr -d ' \r\n')
+got_sha=$(sha256sum "$tmp" | awk '{print $1}')
+
+if [ "$got_sz" != "$exp_sz" ]; then
+	rm -f "$tmp"
+	echo "USB_RECV_ERR size_mismatch expected=$exp_sz got=$got_sz"
+	exit 1
+fi
+
+if [ "$got_sha" != "$exp_sha" ]; then
+	rm -f "$tmp"
+	echo "USB_RECV_ERR sha256_mismatch expected=$exp_sha got=$got_sha"
+	exit 1
+fi
+
+mv -f "$tmp" "$dest"
+sync 2>/dev/null || true
+echo "USB_RECV_OK $got_sha $got_sz $dest"

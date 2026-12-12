@@ -1,0 +1,70 @@
+{
+  "gpio": {
+    "button_reset": 62,
+    "ir850": 81,
+    "ircut": [49, 50],
+    "led_b": 38,
+    "led_r": 39,
+    "led_w": 79,
+    "mmc_cd": 57,
+    "mmc_en": 57,
+    "speaker": 63,
+    "spk_en": 63,
+    "wlan": 72,
+    "white_light_en": 47
+  },
+  "bulb": {
+    "backend": "pwm",
+    "pwm_channel": 1,
+    "pwm_gpio": 80,
+    "pwm_period_ns": 1000000,
+    "enable_gpio": 79,
+    "alt_pwm_gpio": 47,
+    "ir_gpio": 81,
+    "ircut_gpios": [49, 50],
+    "led_blue_gpio": 38,
+    "led_red_gpio": 39,
+    "spk_en_gpio": 63,
+    "uart_dev": "/dev/ttyS2",
+    "brightness": 100,
+    "power": false,
+    "ir_mode": "auto",
+    "front_led": "auto"
+  },
+  "daynight": {
+    "enabled": true,
+    "initial_mode": "day",
+    "night_threshold": 20,
+    "day_threshold": 40,
+    "night_count_threshold": 6,
+    "day_count_threshold": 4,
+    "controls": {
+      "color": true,
+      "ircut": true,
+      "ir850": true,
+      "ir940": false,
+      "white": false
+    }
+  },
+  "fusslink": {
+    "enabled": false,
+    "device_class": "lightbulb",
+    "platform": "wyze-bulbcam-t41nq",
+    "model": "Wyze Bulb Cam (T41NQ Thingino)",
+    "label": "Wyze Bulb Cam",
+    "server": "https://fuss-cam.us",
+    "stream": "sd"
+  },
+  "usb_storage": {
+    "mode": "manual"
+  },
+  "console": {
+    "require_login": false
+  },
+  "webui": {
+    "level": "user",
+    "paranoid": true,
+    "theme": "auto",
+    "style": "apple-hig"
+  }
+}

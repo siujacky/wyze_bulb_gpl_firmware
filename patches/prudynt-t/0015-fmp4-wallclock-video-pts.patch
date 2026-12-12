@@ -1,0 +1,34 @@
+Lock fMP4 video fragment PTS to monotonic wall-clock time so video and audio
+tracks remain rate-locked even when a single-buffer encoder drops frames below
+its nominal fps (e.g. T41NQ 1080p stream0 with buffers=1 inside 20M rmem).
+
+diff --git a/src/network/HTTPMJPEG.cpp b/src/network/HTTPMJPEG.cpp
+index 75ed105..b1a8e42 100644
+--- a/src/network/HTTPMJPEG.cpp
++++ b/src/network/HTTPMJPEG.cpp
+@@ -536,6 +536,7 @@ void serve_fmp4(int cfd, int vch) {
+   uint64_t seen_evictions = q->evictions();
+   bool need_idr = false;
+   int64_t last_idr_request_ms = 0;
++  int64_t last_video_pts_ms = -1;
+   while (true) {
+     bool did_work = false;
+ 
+@@ -601,9 +602,14 @@ void serve_fmp4(int cfd, int vch) {
+       sample.insert(sample.end(), unit.data->begin(), unit.data->end());
+ 
+       if (isVCL) {
+-        // Prefer the encoder's monotonic timestamp (us); wall-clock ms can
+-        // collide for two consecutive frames and yield duplicate DTS.
+-        int64_t pts_ms = unit.imp_ts > 0 ? unit.imp_ts / 1000 : now_ms();
++        // Lock video fragments to monotonic wall-clock time so video stays
++        // rate-synced with audio even when a single-buffer encoder drops frames
++        // below nominal fps (e.g. T41NQ 1080p inside 20M rmem). Clamp strictly
++        // monotonic so back-to-back dequeued frames never yield duplicate DTS.
++        int64_t pts_ms = now_ms();
++        if (last_video_pts_ms >= 0 && pts_ms <= last_video_pts_ms)
++          pts_ms = last_video_pts_ms + 1;
++        last_video_pts_ms = pts_ms;
+         auto frag = muxer->muxVideo(sample.data(), sample.size(),
+                                     rebase_pts(video_clock, pts_ms, "video"), isKey);
+         sample.clear();

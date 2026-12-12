@@ -1,0 +1,8 @@
+{
+  "fusslink": {
+    "enabled": false,
+    "label": "",
+    "server": "https://fuss-cam.us",
+    "stream": "sd"
+  }
+}

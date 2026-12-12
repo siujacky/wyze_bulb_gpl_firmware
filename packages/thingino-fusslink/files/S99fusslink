@@ -1,0 +1,107 @@
+#!/bin/sh
+# shellcheck disable=SC1091,SC2034,SC3043
+
+. /etc/init.d/lib-log
+
+DAEMON="/usr/bin/thingino-fusslink"
+PIDFILE="/run/fusslink/pid"
+CONF="/etc/fusslink.conf"
+STATUS="/run/fusslink/status"
+THINGINO_JSON="/etc/thingino.json"
+EVENTS_FILE="/run/fusslink/events.jsonl"
+
+read_jct() {
+	val=$(jct "$THINGINO_JSON" get "$1" 2>/dev/null)
+	case "$val" in
+		"" | null) printf '' ;;
+		*) printf '%s' "$val" | sed -e 's/^"//' -e 's/"$//' ;;
+	esac
+}
+
+is_enabled() {
+	if [ -f "$CONF" ]; then
+		grep -q '^enabled=1$' "$CONF" 2>/dev/null && return 0
+		return 1
+	fi
+	[ "$(read_jct fusslink.enabled)" = "true" ]
+}
+
+sync_defaults_to_conf() {
+	[ -f "$CONF" ] && return 0
+	en=0
+	[ "$(read_jct fusslink.enabled)" = "true" ] && en=1
+	[ "$en" = "1" ] || return 0
+	st=$(read_jct fusslink.stream)
+	case "$st" in
+		hd | sd) : ;;
+		*) st="sd" ;;
+	esac
+	lbl=$(read_jct fusslink.label)
+	umask 077
+	"$DAEMON" set --conf "$CONF" --status "$STATUS" --pid "$PIDFILE" \
+		--enabled "$en" --stream "$st" --label "$lbl" >/dev/null 2>&1 || true
+}
+
+start() {
+	log -c 15 "Starting Fuss-Cam Cloud link (UDCP v1)"
+	mkdir -p /run/fusslink
+	chmod 0700 /run/fusslink
+	sync_defaults_to_conf
+	if ! is_enabled; then
+		echo "Disabled"
+		return 0
+	fi
+	dclass=$(read_jct fusslink.device_class)
+	[ -n "$dclass" ] || dclass="lightbulb"
+	plat=$(read_jct fusslink.platform)
+	[ -n "$plat" ] || plat="wyze-bulbcam-t41nq"
+	model=$(read_jct fusslink.model)
+	[ -n "$model" ] || model="Wyze Bulb Cam (T41NQ Thingino)"
+	ca_arg=""
+	[ -s /etc/fusslink_ca.pem ] && ca_arg="--ca-file /etc/fusslink_ca.pem"
+	custom_arg=""
+	srv_url=$(awk -F= '$1 == "server" { sub(/^[^=]*=/, ""); print; exit }' "$CONF" 2>/dev/null)
+	case "$srv_url" in
+		"" | "https://fuss-cam.us") ;;
+		https://*) custom_arg="--allow-custom-server" ;;
+	esac
+	umask 077
+	# shellcheck disable=SC2086
+	start-stop-daemon -S -b -x "$DAEMON" -- \
+		daemon \
+		--conf "$CONF" \
+		--status "$STATUS" \
+		--pid "$PIDFILE" \
+		--prudynt-json /run/prudynt.json \
+		--thingino-json "$THINGINO_JSON" \
+		--device-class "$dclass" \
+		--platform "$plat" \
+		--model "$model" \
+		--bulbctl-bin /usr/sbin/wyze-bulb-ctl \
+		--reset-bin /usr/sbin/cctv-factory-reset \
+		--events-file "$EVENTS_FILE" \
+		$ca_arg $custom_arg
+}
+
+stop() {
+	log -c 15 "Stopping Fuss-Cam Cloud link"
+	if [ -f "$PIDFILE" ]; then
+		pid=$(cat "$PIDFILE" 2>/dev/null)
+		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+		rm -f "$PIDFILE"
+	fi
+	killall thingino-fusslink 2>/dev/null || true
+}
+
+restart() {
+	stop
+	sleep 1
+	start
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart) restart ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

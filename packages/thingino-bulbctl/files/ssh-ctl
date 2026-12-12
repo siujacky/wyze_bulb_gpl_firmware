@@ -1,0 +1,106 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# ssh-ctl — Control Dropbear SSH service & /root/.ssh/authorized_keys from Web UI or console.
+# Disabled by default at boot; auto-enabled when an admin password is set (or enabled manually).
+
+set -u
+
+ROOT="${WYZE_SSH_ROOT:-${WYZE_API_ROOT:-}}"
+SSH_CONF="${ROOT}/etc/wyze-bulb-ssh.conf"
+SSH_KEYS="${ROOT}/root/.ssh/authorized_keys"
+
+json_esc() {
+	printf '%s' "$1" | awk '{
+		gsub(/\\/, "\\\\");
+		gsub(/"/, "\\\"");
+		gsub(/\r/, "");
+		gsub(/\t/, "\\t");
+		printf "%s", (NR>1 ? "\\n" : "") $0;
+	}'
+}
+
+get_enabled() {
+	if [ -f "$SSH_CONF" ]; then
+		v=$(awk -F= '$1 == "enabled" { print $2; exit }' "$SSH_CONF" | tr -d '\r\n')
+		[ "$v" = "1" ] && { printf '1'; return; }
+	fi
+	printf '0'
+}
+
+set_enabled() {
+	val="$1"
+	mkdir -p "$(dirname "$SSH_CONF")"
+	printf 'enabled=%s\n' "$val" > "${SSH_CONF}.tmp.$$"
+	mv -f "${SSH_CONF}.tmp.$$" "$SSH_CONF"
+	if [ -z "$ROOT" ] && [ -x /etc/init.d/S30dropbear ]; then
+		if [ "$val" = "1" ]; then
+			/etc/init.d/S30dropbear start >/dev/null 2>&1 || true
+		else
+			/etc/init.d/S30dropbear stop >/dev/null 2>&1 || true
+		fi
+	fi
+}
+
+print_status() {
+	en=$(get_enabled)
+	en_b="false"; [ "$en" = "1" ] && en_b="true"
+	run_b="$en_b"
+	if [ -z "$ROOT" ]; then
+		if pidof dropbear >/dev/null 2>&1; then
+			run_b="true"
+		else
+			run_b="false"
+		fi
+	fi
+	kc=0
+	if [ -f "$SSH_KEYS" ]; then
+		kc=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$SSH_KEYS" 2>/dev/null || echo 0)
+	fi
+	msg="${1:-}"
+	if [ -n "$msg" ]; then
+		printf '{"ok":true,"enabled":%s,"running":%s,"key_count":%s,"keys_path":"/root/.ssh/authorized_keys","msg":"%s"}\n' \
+			"$en_b" "$run_b" "$kc" "$(json_esc "$msg")"
+	else
+		printf '{"ok":true,"enabled":%s,"running":%s,"key_count":%s,"keys_path":"/root/.ssh/authorized_keys"}\n' \
+			"$en_b" "$run_b" "$kc"
+	fi
+}
+
+cmd="${1:-status}"
+shift 2>/dev/null || true
+
+case "$cmd" in
+	status)
+		print_status
+		;;
+	on|1|true|enable)
+		set_enabled 1
+		print_status "Dropbear SSH enabled"
+		;;
+	off|0|false|disable)
+		set_enabled 0
+		print_status "Dropbear SSH disabled"
+		;;
+	set-keys)
+		keys_in="${1:-}"
+		mkdir -p "$(dirname "$SSH_KEYS")"
+		chmod 0700 "$(dirname "$SSH_KEYS")" 2>/dev/null || true
+		umask 077
+		if [ -n "$keys_in" ]; then
+			printf '%s\n' "$keys_in" | tr -d '\r' | grep -E '^(ssh-|ecdsa-|sk-)' > "$SSH_KEYS" || : > "$SSH_KEYS"
+		else
+			: > "$SSH_KEYS"
+		fi
+		chmod 0600 "$SSH_KEYS" 2>/dev/null || true
+		print_status "SSH authorized keys updated"
+		;;
+	-h|--help|help)
+		cat <<'EOF'
+Usage: ssh-ctl <status|on|off|set-keys <keys>>
+EOF
+		;;
+	*)
+		printf '{"ok":false,"error":"invalid_command","msg":"Usage: ssh-ctl status|on|off"}\n'
+		exit 1
+		;;
+esac

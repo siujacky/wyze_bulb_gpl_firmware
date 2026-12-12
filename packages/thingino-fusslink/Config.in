@@ -1,0 +1,14 @@
+config BR2_PACKAGE_THINGINO_FUSSLINK
+	bool "thingino-fusslink"
+	depends on BR2_PACKAGE_MBEDTLS || BR2_PACKAGE_THINGINO_MBEDTLS
+	select BR2_PACKAGE_THINGINO_CORE
+	select BR2_PACKAGE_THINGINO_JCT
+	help
+	  Lightweight on-camera fuss-cam.us zero-reencode H.264 fMP4 proxy
+	  and native Thingino motors PTZ daemon with WebUI pairing plugin.
+
+	  Disabled by default until explicitly enabled in the Thingino WebUI
+	  (Services -> Fuss-Cam Cloud) to preserve LAN-only air-gap behavior.
+
+comment "thingino-fusslink needs mbedTLS"
+	depends on !BR2_PACKAGE_MBEDTLS && !BR2_PACKAGE_THINGINO_MBEDTLS

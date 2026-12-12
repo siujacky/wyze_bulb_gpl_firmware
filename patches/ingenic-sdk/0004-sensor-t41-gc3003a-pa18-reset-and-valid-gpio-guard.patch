@@ -1,0 +1,123 @@
+From: Wyze Bulb Cam GPL Maintainers
+Subject: [PATCH] sensor/t41/gc3003a: default PA18 reset, guard invalid GPIOs (65535), release only owned GPIOs
+
+On Wyze Bulb Cam (T41NQ), the GC3003A sensor reset pin is PA18 (GPIO 18) and
+pwdn_gpio is unused (-1). Userspace (prudynt-t) widens unused uint16_t GPIO
+fields ((unsigned short)-1 == 65535) to int 65535, which previously triggered
+a kernel WARN_ON stack trace in private_gpio_request()/private_gpio_free().
+
+Normalize out-of-range GPIO indices (< 0 or >= 128) to unused, default
+reset_gpio to GPIO_PA(18) when unspecified, and release only owned GPIOs
+(including on sensor_detect failure when no sensor ribbon is attached).
+
+Signed-off-by: Wyze Bulb Cam GPL Maintainers
+---
+--- a/common/sensor/t41/gc3003a.c
++++ b/common/sensor/t41/gc3003a.c
+@@ -39,9 +39,13 @@
+ 
+ #define MCLK 27000000
+ 
+-static int reset_gpio = -1;
+-static int pwdn_gpio = GPIO_PA(4);
++static int reset_gpio = GPIO_PA(18);
++static int pwdn_gpio = -1;
++static int rst_gpio_owned = -1;
++static int pwdn_gpio_owned = -1;
+ static int shvflip = 0;
++
++#define GC3003A_VALID_GPIO(g) ((g) >= 0 && (g) < 128)
+ 
+ static struct sensor_info sensor_info = {
+ 	.name = SENSOR_NAME,
+@@ -52,8 +56,8 @@
+ 	.chip_i2c_addr = SENSOR_I2C_ADDRESS,
+ 	.width = SENSOR_MAX_WIDTH,
+ 	.height = SENSOR_MAX_HEIGHT,
+-	.rst_gpio = -1,
+-	.pwdn_gpio = GPIO_PA(4),
++	.rst_gpio = GPIO_PA(18),
++	.pwdn_gpio = -1,
+ 	.boot = 0,
+ 	.mclk = 1,
+ 	.video_interface = 0,
+@@ -749,15 +753,15 @@
+ 	private_clk_set_rate(sensor->mclk, MCLK);
+ 	private_clk_prepare_enable(sensor->mclk);
+ 
+-	reset_gpio = info->rst_gpio;
+-	pwdn_gpio = info->pwdn_gpio;
++	reset_gpio = GC3003A_VALID_GPIO(info->rst_gpio) ? info->rst_gpio : GPIO_PA(18);
++	pwdn_gpio = GC3003A_VALID_GPIO(info->pwdn_gpio) ? info->pwdn_gpio : -1;
+ 
+ 	sensor->video.max_fps = wsize->fps;
+ 	sensor->video.min_fps = SENSOR_OUTPUT_MIN_FPS << 16 | 1;
+ 
+ 	sensor_common_update(&sensor_info,
+-		info->rst_gpio,
+-		info->pwdn_gpio,
++		reset_gpio,
++		pwdn_gpio,
+ 		(int)info->default_boot,
+ 		(int)info->mclk,
+ 		(int)info->video_interface,
+@@ -776,9 +780,10 @@
+ 	int ret = ISP_SUCCESS;
+ 
+ 	sensor_attr_check(sd);
+-	if (reset_gpio != -1) {
++	if (GC3003A_VALID_GPIO(reset_gpio)) {
+ 		ret = private_gpio_request(reset_gpio, "sensor_reset");
+ 		if (!ret) {
++			rst_gpio_owned = reset_gpio;
+ 			private_gpio_direction_output(reset_gpio, 1);
+ 			private_msleep(10);
+ 			private_gpio_direction_output(reset_gpio, 0);
+@@ -789,9 +794,10 @@
+ 			ISP_ERROR("gpio request failed %d\n", reset_gpio);
+ 		}
+ 	}
+-	if (pwdn_gpio != -1) {
++	if (GC3003A_VALID_GPIO(pwdn_gpio)) {
+ 		ret = private_gpio_request(pwdn_gpio, "sensor_pwdn");
+ 		if (!ret) {
++			pwdn_gpio_owned = pwdn_gpio;
+ 			private_gpio_direction_output(pwdn_gpio, 0);
+ 			private_msleep(10);
+ 			private_gpio_direction_output(pwdn_gpio, 1);
+@@ -806,6 +812,14 @@
+ 			client->addr,
+ 			client->adapter->name,
+ 			SENSOR_NAME);
++		if (GC3003A_VALID_GPIO(rst_gpio_owned)) {
++			private_gpio_free(rst_gpio_owned);
++			rst_gpio_owned = -1;
++		}
++		if (GC3003A_VALID_GPIO(pwdn_gpio_owned)) {
++			private_gpio_free(pwdn_gpio_owned);
++			pwdn_gpio_owned = -1;
++		}
+ 		return ret;
+ 	}
+ 	ISP_INFO("%s chip found @ 0x%02x (%s)\n", SENSOR_NAME, client->addr, client->adapter->name);
+@@ -1000,12 +1014,15 @@
+ static int sensor_remove(struct i2c_client *client) {
+ 	struct tx_isp_subdev *sd = private_i2c_get_clientdata(client);
+ 	struct tx_isp_sensor *sensor = tx_isp_get_subdev_hostdata(sd);
+-	struct tx_isp_sensor_register_info *info = &sensor->info;
+ 
+-	if (info->rst_gpio != -1)
+-		private_gpio_free(info->rst_gpio);
+-	if (info->pwdn_gpio != -1)
+-		private_gpio_free(info->pwdn_gpio);
++	if (GC3003A_VALID_GPIO(rst_gpio_owned)) {
++		private_gpio_free(rst_gpio_owned);
++		rst_gpio_owned = -1;
++	}
++	if (GC3003A_VALID_GPIO(pwdn_gpio_owned)) {
++		private_gpio_free(pwdn_gpio_owned);
++		pwdn_gpio_owned = -1;
++	}
+ 
+ 	private_clk_disable_unprepare(sensor->mclk);
+ 	tx_isp_subdev_deinit(sd);

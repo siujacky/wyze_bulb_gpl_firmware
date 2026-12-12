@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Wyze Bulb Cam OpenAPI 3.0.3 Docs</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-3 -3 30 30'%3E%3Crect x='-3' y='-3' width='30' height='30' rx='7' fill='%23007AFF'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z'/%3E%3C/g%3E%3C/svg%3E">
+<style>:root{
+color-scheme:light dark;
+--bg:#F2F2F7;--card:#FFFFFF;--fill:#E9E9EE;--text:#1C1C1E;--sub:#6E6E73;
+--sep:rgba(60,60,67,.18);--accent:#007AFF;--link:#0066CC;--tint:rgba(0,122,255,.12);
+--green:#34C759;--greentext:#1E7A35;--greentint:rgba(52,199,89,.14);
+--warn:#B25000;--onwarn:#FFFFFF;--warntint:rgba(178,80,0,.11);
+--red:#D70015;--redbtn:#D70015;--redtint:rgba(215,0,21,.11);
+--bar:rgba(248,248,250,.86);--side:#EBEBEF;--code:#F2F2F7;
+--segbg:#E3E3E8;--segsel:#FFFFFF;--sheet:rgba(250,250,252,.98);
+--scrim:rgba(0,0,0,.32);--tiledark:#3A3A3C;--ring:rgba(0,122,255,.55);
+}
+@media (prefers-color-scheme:dark){
+:root{
+--bg:#000000;--card:#1C1C1E;--fill:#2C2C2E;--text:#F5F5F7;--sub:#98989F;
+--sep:rgba(84,84,88,.55);--accent:#0A84FF;--link:#0A84FF;--tint:rgba(10,132,255,.18);
+--green:#30D158;--greentext:#30D158;--greentint:rgba(48,209,88,.18);
+--warn:#FF9F0A;--onwarn:#000000;--warntint:rgba(255,159,10,.15);
+--red:#FF453A;--redbtn:#D70015;--redtint:rgba(255,69,58,.16);
+--bar:rgba(22,22,24,.86);--side:#1C1C1E;--code:#111113;
+--segbg:#2C2C2E;--segsel:#636366;--sheet:rgba(44,44,46,.98);
+--scrim:rgba(0,0,0,.5);--tiledark:#48484A;--ring:rgba(10,132,255,.65);
+}
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.38 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,ul,ol{margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--link)}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:.88em;padding:1px 5px;border-radius:5px;background:var(--fill);color:var(--text)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{display:flex;min-height:100vh}
+.sidebar{display:none}
+.main{flex:1;min-width:0;padding-bottom:calc(82px + env(safe-area-inset-bottom))}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:54px;padding:8px 16px;background:var(--bar);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--sep)}
+.topbrand{display:flex;align-items:center;gap:10px;min-width:0}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12.5px;font-weight:600;background:var(--fill);color:var(--sub);white-space:nowrap}
+.pill.ok{background:var(--greentint);color:var(--greentext)}
+.pill.warn{background:var(--warntint);color:var(--warn)}
+.pill.err{background:var(--redtint);color:var(--red)}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.wrap{max-width:760px;margin:0 auto;padding:16px 16px 28px;display:flex;flex-direction:column;gap:20px}
+.large{font-size:30px;line-height:36px;font-weight:700;letter-spacing:-.02em}
+.subhead{font-size:14px;color:var(--sub);margin-top:4px}
+.hdr{font-size:12.5px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.035em;padding:0 16px 7px}
+.foot{font-size:13px;line-height:1.4;color:var(--sub);padding:7px 16px 0}
+.group{background:var(--card);border-radius:12px;overflow:hidden}
+.cell{position:relative;display:flex;align-items:center;gap:12px;min-height:46px;padding:10px 16px}
+.cell.col{flex-direction:column;align-items:stretch;gap:8px}
+.cell+.cell::before,.rowbtn+.cell::before,.cell+.rowbtn::before,.rowbtn+.rowbtn::before{content:"";position:absolute;top:0;right:0;left:16px;border-top:1px solid var(--sep)}
+.icons>.cell+.cell::before,.icons>.rowbtn+.rowbtn::before,.icons>.cell+.rowbtn::before,.icons>.rowbtn+.cell::before{left:58px}
+.rowbtn{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 16px;border:0;background:transparent;text-align:left;cursor:pointer;transition:background .12s;text-decoration:none;color:var(--text)}
+.rowbtn:hover{background:rgba(127,127,127,.08)}
+.rowbtn:active{background:rgba(127,127,127,.14)}
+.rowbtn.red{color:var(--red)}
+.grow{flex:1;min-width:0}
+.lbl{font-size:16px;line-height:22px;font-weight:400}
+.desc{font-size:13px;line-height:18px;color:var(--sub);margin-top:1px}
+.val{font-size:15px;color:var(--sub);text-align:right;font-variant-numeric:tabular-nums}
+.tile{width:30px;height:30px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#FFFFFF;flex:none}
+.tile .ic{width:17px;height:17px}
+.field{flex:1;min-width:0;border:0;background:transparent;font-size:16px;line-height:22px;color:var(--text);text-align:right;padding:4px 0}
+.field.left{text-align:left}
+.field::placeholder{color:var(--sub);opacity:1}
+.field:focus{color:var(--link);outline:none}
+.field:focus-visible{outline:3px solid var(--ring);outline-offset:-1px;border-radius:6px}
+select.field{appearance:none;-webkit-appearance:none;cursor:pointer;text-align-last:right;margin-left:auto;max-width:64%}
+textarea.codein{width:100%;min-height:110px;padding:10px 12px;border:1px solid var(--sep);border-radius:10px;background:var(--code);font:12.5px/1.45 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--text);resize:vertical}
+.sw{position:relative;width:51px;height:31px;border-radius:16px;border:0;padding:0;background:var(--fill);flex:none;cursor:pointer;transition:background .2s}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#FFFFFF;box-shadow:0 3px 8px rgba(0,0,0,.15),0 1px 1px rgba(0,0,0,.16);transition:left .2s}
+.sw.on{background:var(--green)}
+.sw.on::after{left:22px}
+.seg{display:inline-flex;background:var(--segbg);padding:2px;border-radius:9px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--text);padding:6px 12px;min-height:34px;border-radius:7px;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s}
+.seg button[aria-pressed="true"]{background:var(--segsel);box-shadow:0 1px 3px rgba(0,0,0,.14)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:48px;margin-top:10px;border:0;border-radius:12px;background:var(--accent);color:#FFFFFF;font-size:16px;font-weight:600;cursor:pointer;text-decoration:none;transition:filter .15s,transform .08s,opacity .15s}
+.btn:not(:disabled):hover{filter:brightness(1.06)}
+.btn:not(:disabled):active{transform:scale(.985)}
+.btn:disabled{opacity:.48;cursor:default}
+.btn.sm{width:auto;min-height:38px;margin-top:0;padding:0 14px;font-size:14px;border-radius:10px}
+.btn.sec{background:var(--fill);color:var(--text)}
+.btn.danger{background:var(--redbtn);color:#FFFFFF}
+.btn.plain{background:transparent;color:var(--red);min-height:44px;margin-top:4px}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.stage{position:relative;width:100%;aspect-ratio:16/9;max-height:520px;background:#0A0A0C;border-radius:14px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.stage img,.stage video{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+.stage svg.aioverlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:2;overflow:visible}
+.livebadge{position:absolute;top:10px;left:10px;z-index:3;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;color:#FFFFFF;background:rgba(28,28,30,.72);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:none}
+.aibadge{position:absolute;top:10px;right:10px;z-index:3;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;color:#FFFFFF;background:rgba(28,28,30,.72);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:none;font-variant-numeric:tabular-nums}
+.aibadge .dot{color:#30D158}
+.aibadge.det .dot{color:#FF9F0A}
+.btn.sm.sec[aria-pressed="true"]{background:var(--tint);color:var(--link)}
+.livebadge.live .dot{color:#30D158}
+.livebadge.warn .dot{color:#FF9F0A}
+.livebadge.err .dot{color:#FF453A}
+.stagebar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-top:1px solid var(--sep)}
+.rangewrap{display:flex;align-items:center;gap:12px;width:100%}
+.rangewrap input[type=range]{flex:1;accent-color:var(--accent);min-height:36px}
+.banner{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--warntint);color:var(--warn);font-size:14.5px;line-height:20px;font-weight:500}
+.banner.good{background:var(--greentint);color:var(--greentext)}
+.banner.err{background:var(--redtint);color:var(--red)}
+.codebox{padding:10px 12px;border-radius:10px;background:var(--code);font:12px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-variant-numeric:tabular-nums}
+.tagbadge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;font-size:11.5px;font-weight:600;background:var(--tint);color:var(--link)}
+.tagbadge.good{background:var(--greentint);color:var(--greentext)}
+.tagbadge.warn{background:var(--warntint);color:var(--warn)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.steps{list-style:none;padding:0}
+.step{position:relative;display:flex;gap:12px;padding:12px 16px;font-size:14.5px;line-height:20px}
+.step+.step::before{content:"";position:absolute;top:0;right:0;left:54px;border-top:1px solid var(--sep)}
+.stepn{width:26px;height:26px;border-radius:50%;background:var(--tint);color:var(--link);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;flex:none}
+.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(16px);opacity:0;pointer-events:none;background:#1C1C1E;color:#FFFFFF;padding:10px 16px;border-radius:999px;font-size:14px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.28);z-index:50;transition:opacity .2s,transform .2s}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:25;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:var(--bar);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-top:1px solid var(--sep)}
+.tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:48px;color:var(--sub);text-decoration:none;font-size:11px;font-weight:600;border-radius:10px}
+.tab.active{color:var(--accent)}
+.tab .ic{width:22px;height:22px}
+@media (pointer:coarse){input,select,textarea{font-size:16px!important}.btn.sm{min-height:44px}}
+@media (prefers-reduced-motion:reduce){.sw,.sw::after,.btn,.rowbtn,.toast{transition:none}}
+@media (min-width:900px){
+.tabbar{display:none}
+.main{padding-bottom:36px}
+.sidebar{display:flex;flex-direction:column;width:264px;flex:none;background:var(--side);border-right:1px solid var(--sep);padding:18px 12px;gap:14px;position:sticky;top:0;height:100vh;overflow-y:auto}
+.sidehead{display:flex;align-items:center;gap:10px;padding:4px 8px}
+.navsec{font-size:11px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.05em;padding:12px 10px 4px}
+.navsec:first-child{padding-top:2px}
+.nav{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px;border-radius:9px;color:var(--text);text-decoration:none;font-size:14.5px;font-weight:500;transition:background .12s}
+.nav:hover{background:rgba(127,127,127,.1)}
+.nav.active{background:var(--accent);color:#FFFFFF}
+.nav.active .tile{background:rgba(255,255,255,.22)!important}
+.toast{bottom:24px}
+}
+.docs-wrap{max-width:860px;margin:0 auto;padding:18px 16px 40px;display:flex;flex-direction:column;gap:16px}
+.meth{display:inline-block;min-width:54px;text-align:center;padding:3px 8px;border-radius:6px;font:700 12px/1.3 ui-monospace,"SF Mono",monospace;color:#fff}
+.meth.GET{background:#007AFF}
+.meth.POST{background:#34C759}
+details.ep{background:var(--card);border-radius:12px;overflow:hidden}
+details.ep summary{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;list-style:none}
+details.ep .body{padding:0 16px 14px;border-top:1px solid var(--sep);display:flex;flex-direction:column;gap:8px}
+</style>
+</head>
+<body>
+<header class="topbar">
+<div class="topbrand"><strong style="font-size:16px">Wyze Bulb Cam OpenAPI 3.0.3</strong></div>
+<div class="btnrow">
+<a class="btn sm sec" href="/openapi.json" target="_blank">JSON</a>
+<a class="btn sm" href="/">Dashboard</a>
+</div>
+</header>
+<main class="docs-wrap">
+<div>
+<h1 class="large" id="api_title">API Reference</h1>
+<p class="subhead" id="api_desc">Zero-CDN Apple HIG interactive REST explorer. All POST endpoints enforce <code>X-CCTV-Request: 1</code>.</p>
+</div>
+<div id="ep_list" style="display:flex;flex-direction:column;gap:10px">Loading OpenAPI schema…</div>
+</main>
+<script>
+(function(){
+"use strict";
+fetch("/openapi.json").then((r) => r.json()).then((spec) => {
+document.getElementById("api_title").textContent = spec.info.title + " (" + spec.info.version + ")";
+document.getElementById("api_desc").textContent = spec.info.description;
+const list = document.getElementById("ep_list");
+list.innerHTML = "";
+Object.entries(spec.paths || {}).forEach(([path, methods]) => {
+Object.entries(methods).forEach(([m, op]) => {
+const M = m.toUpperCase();
+const det = document.createElement("details");
+det.className = "ep";
+const sum = document.createElement("summary");
+const mb = document.createElement("span");
+mb.className = "meth " + (M === "POST" ? "POST" : "GET");
+mb.textContent = M;
+const pc = document.createElement("code");
+pc.style.fontSize = "13.5px";
+pc.textContent = path;
+const sdesc = document.createElement("span");
+sdesc.className = "desc";
+sdesc.style.marginLeft = "auto";
+sdesc.textContent = op.summary || "";
+sum.appendChild(mb); sum.appendChild(pc); sum.appendChild(sdesc);
+const bodyDiv = document.createElement("div");
+bodyDiv.className = "body";
+const bdesc = document.createElement("p");
+bdesc.className = "desc";
+bdesc.textContent = op.description || op.summary || "";
+bodyDiv.appendChild(bdesc);
+let ta = null;
+if(M === "POST"){
+ta = document.createElement("textarea");
+ta.className = "codein";
+ta.rows = 2;
+ta.placeholder = "key=value&key2=value2";
+bodyDiv.appendChild(ta);
+}
+const brow = document.createElement("div");
+brow.className = "btnrow";
+const tryBtn = document.createElement("button");
+tryBtn.className = "btn sm";
+tryBtn.type = "button";
+tryBtn.textContent = "Try it out";
+brow.appendChild(tryBtn);
+bodyDiv.appendChild(brow);
+const out = document.createElement("pre");
+out.className = "codebox";
+out.hidden = true;
+bodyDiv.appendChild(out);
+det.appendChild(sum);
+det.appendChild(bodyDiv);
+tryBtn.onclick = async () => {
+const opts = { method: M, headers: { "Accept": "application/json" } };
+if(M === "POST"){
+opts.headers["Content-Type"] = "application/x-www-form-urlencoded";
+opts.headers["X-CCTV-Request"] = "1";
+opts.headers["X-API-Key"] = "cctv-csrf-1";
+opts.body = ta ? ta.value : "";
+}
+const r = await fetch(path, opts);
+const txt = await r.text();
+out.hidden = false;
+out.textContent = "HTTP " + r.status + "\n" + txt;
+};
+list.appendChild(det);
+});
+});
+}).catch((e) => { document.getElementById("ep_list").textContent = "Failed loading /openapi.json: " + e; });
+})();
+</script>
+</body>
+</html>

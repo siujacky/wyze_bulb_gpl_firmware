@@ -1,0 +1,651 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usb-sdcard — Manage Wyze Bulb Cam USB Mass Storage (ConfigFS) + MicroSD mount + SD firmware flashing.
+#
+# Modes (persisted in /etc/wyze-usb-storage.conf and /etc/thingino.json):
+#   off      - USB storage disabled; SD card mounts normally in Linux
+#   manual   - SD card mounts in Linux by default; export on demand via CLI or Web UI
+#   auto_rw  - Auto-export SD card Read-Write over USB on insert (unmounted from Linux for safety)
+#   auto_ro  - Auto-export SD card Read-Only over USB on insert (stays mounted in Linux)
+#
+# Commands:
+#   usb-sdcard status
+#   usb-sdcard mode <off|manual|auto_rw|auto_ro>
+#   usb-sdcard export [rw|ro]
+#   usb-sdcard mount                  (disconnects USB storage + mounts SD card cleanly)
+#   usb-sdcard flash [image|auto] [--background]
+#   usb-sdcard apply                  (re-applies saved mode at boot)
+#   usb-sdcard hotplug-add <dev>      (internal mdev hook; exit 10 skips Linux mount in auto_rw)
+#   usb-sdcard hotplug-postmount <dev>
+#   usb-sdcard hotplug-remove <dev>
+
+set -u
+
+ROOT="${WYZE_USB_ROOT:-${WYZE_API_ROOT:-}}"
+CONF_FILE="${ROOT}/etc/wyze-usb-storage.conf"
+THINGINO_JSON="${ROOT}/etc/thingino.json"
+GADGET_DIR="${ROOT}/sys/kernel/config/usb_gadget/wyze"
+LUN_DIR="${GADGET_DIR}/functions/mass_storage.usb0/lun.0"
+SD_DEV="${ROOT}/dev/mmcblk0"
+SD_PART="${ROOT}/dev/mmcblk0p1"
+MOUNT_POINT="${ROOT}/mnt/mmcblk0p1"
+RAMDISK_IMG="${ROOT}/tmp/usb-ramdisk.img"
+RAMDISK_MNT="${ROOT}/mnt/usb-ramdisk"
+MOCK_MOUNT_FLAG="${ROOT}/run/usb-sdcard.mounted"
+MOCK_RAMDISK_MNT_FLAG="${ROOT}/run/usb-ramdisk.mounted"
+HOLD_FLAG="${ROOT}/run/usb-sdcard.hold"
+SYSUPGRADE_BIN="${WYZE_SYSUPGRADE_BIN:-/sbin/sysupgrade}"
+APPFLASH_BIN="${WYZE_APPFLASH_BIN:-/usr/sbin/wyze-app-flash}"
+
+json_esc() {
+	printf '%s' "$1" | awk '{
+		gsub(/\\/, "\\\\");
+		gsub(/"/, "\\\"");
+		gsub(/\r/, "");
+		gsub(/\t/, "\\t");
+		printf "%s", (NR>1 ? "\\n" : "") $0;
+	}'
+}
+
+get_mode() {
+	m=""
+	if [ -f "$CONF_FILE" ]; then
+		m=$(awk -F= '$1 == "mode" { print $2; exit }' "$CONF_FILE" | tr -d '\r\n')
+	fi
+	if [ -z "$m" ] && command -v jct >/dev/null 2>&1 && [ -f "$THINGINO_JSON" ]; then
+		m=$(jct "$THINGINO_JSON" get usb_storage.mode 2>/dev/null | tr -d '\r\n"')
+	fi
+	case "$m" in
+		off|manual|auto_rw|auto_ro) printf '%s' "$m" ;;
+		*) printf 'manual' ;;
+	esac
+}
+
+save_mode() {
+	m="$1"
+	mkdir -p "$(dirname "$CONF_FILE")"
+	printf 'mode=%s\n' "$m" > "${CONF_FILE}.tmp.$$"
+	mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
+	if [ -z "$ROOT" ] && command -v jct >/dev/null 2>&1 && [ -f "$THINGINO_JSON" ]; then
+		jct "$THINGINO_JSON" set usb_storage.mode "$m" >/dev/null 2>&1 || true
+	fi
+}
+
+gadget_ready() {
+	[ -d "$LUN_DIR" ] && [ -f "$LUN_DIR/file" ]
+}
+
+sd_present() {
+	if [ -n "$ROOT" ]; then
+		[ -e "$SD_DEV" ] || [ -e "$SD_PART" ]
+	else
+		[ -b "$SD_DEV" ] || [ -b "$SD_PART" ]
+	fi
+}
+
+sd_block_for_usb() {
+	if [ -n "$ROOT" ]; then
+		[ -e "$SD_DEV" ] && { printf '/dev/mmcblk0'; return; }
+		[ -e "$SD_PART" ] && { printf '/dev/mmcblk0p1'; return; }
+	else
+		[ -b "$SD_DEV" ] && { printf '/dev/mmcblk0'; return; }
+		[ -b "$SD_PART" ] && { printf '/dev/mmcblk0p1'; return; }
+	fi
+	printf ''
+}
+
+sd_part_for_mount() {
+	if [ -n "$ROOT" ]; then
+		[ -e "$SD_PART" ] && { printf '%s' "$SD_PART"; return; }
+		[ -e "$SD_DEV" ] && { printf '%s' "$SD_DEV"; return; }
+	else
+		[ -b "$SD_PART" ] && { printf '%s' "$SD_PART"; return; }
+		[ -b "$SD_DEV" ] && { printf '%s' "$SD_DEV"; return; }
+	fi
+	printf ''
+}
+
+is_sd_mounted() {
+	if [ -n "$ROOT" ]; then
+		[ -f "$MOCK_MOUNT_FLAG" ]
+	else
+		grep -qs " $MOUNT_POINT " /proc/mounts 2>/dev/null
+	fi
+}
+
+is_ramdisk_mounted() {
+	if [ -n "$ROOT" ]; then
+		[ -f "$MOCK_RAMDISK_MNT_FLAG" ]
+	else
+		grep -qs " $RAMDISK_MNT " /proc/mounts 2>/dev/null
+	fi
+}
+
+ramdisk_exists() {
+	[ -f "$RAMDISK_IMG" ]
+}
+
+unmount_ramdisk() {
+	if [ -n "$ROOT" ]; then
+		rm -f "$MOCK_RAMDISK_MNT_FLAG"
+		return 0
+	fi
+	sync 2>/dev/null || true
+	if is_ramdisk_mounted; then
+		umount "$RAMDISK_MNT" 2>/dev/null || umount -l "$RAMDISK_MNT" 2>/dev/null || return 1
+		sync 2>/dev/null || true
+	fi
+	return 0
+}
+
+mount_ramdisk() {
+	disconnect_usb_lun
+	ramdisk_exists || return 1
+	if [ -n "$ROOT" ]; then
+		mkdir -p "$RAMDISK_MNT" "$(dirname "$MOCK_RAMDISK_MNT_FLAG")"
+		printf '1\n' > "$MOCK_RAMDISK_MNT_FLAG"
+		return 0
+	fi
+	if is_ramdisk_mounted; then
+		return 0
+	fi
+	modprobe vfat 2>/dev/null || true
+	mkdir -p "$RAMDISK_MNT"
+	mount -t vfat -o loop,noatime "$RAMDISK_IMG" "$RAMDISK_MNT" 2>/dev/null || return 1
+	return 0
+}
+
+export_ramdisk() {
+	sz_mb="${1:-20}"
+	case "$sz_mb" in
+		''|*[!0-9]*) return 6 ;;
+	esac
+	[ "$sz_mb" -ge 4 ] && [ "$sz_mb" -le 32 ] || return 6
+	gadget_ready || return 2
+	disconnect_usb_lun
+	unmount_ramdisk || return 4
+	mkdir -p "$(dirname "$RAMDISK_IMG")"
+	if [ ! -f "$RAMDISK_IMG" ]; then
+		if [ -n "$ROOT" ]; then
+			printf 'MOCK_FAT32_%sM\n' "$sz_mb" > "$RAMDISK_IMG"
+		else
+			truncate -s "${sz_mb}M" "$RAMDISK_IMG" 2>/dev/null \
+				|| dd if=/dev/zero of="$RAMDISK_IMG" bs=1M count="$sz_mb" 2>/dev/null \
+				|| return 7
+			mkfs.vfat -n WYZE_USB "$RAMDISK_IMG" >/dev/null 2>&1 || return 8
+		fi
+	fi
+	printf '0\n' > "$LUN_DIR/ro" 2>/dev/null || return 3
+	printf '/tmp/usb-ramdisk.img\n' > "$LUN_DIR/file" 2>/dev/null || return 5
+	return 0
+}
+
+lun_file_val() {
+	if [ -r "$LUN_DIR/file" ]; then
+		tr -d '\r\n' < "$LUN_DIR/file" 2>/dev/null || true
+	fi
+}
+
+lun_ro_val() {
+	if [ -r "$LUN_DIR/ro" ]; then
+		v=$(tr -d '\r\n' < "$LUN_DIR/ro" 2>/dev/null || echo 0)
+		[ "$v" = "1" ] && { echo true; return; }
+	fi
+	echo false
+}
+
+disconnect_usb_lun() {
+	if gadget_ready; then
+		# Linux 4.4 configfs ignores 0-byte writes; a single newline triggers fsg_store_file close
+		printf '\n' > "$LUN_DIR/file" 2>/dev/null || true
+		sync 2>/dev/null || true
+		# If host locked the removable medium (PREVENT_MEDIUM_REMOVAL -> -EBUSY),
+		# momentarily cycle UDC to drop the door lock and close the LUN cleanly.
+		if [ -z "$ROOT" ] && [ -n "$(lun_file_val)" ] && [ -w "$GADGET_DIR/UDC" ]; then
+			udc=$(tr -d '\r\n' < "$GADGET_DIR/UDC" 2>/dev/null || true)
+			if [ -n "$udc" ]; then
+				printf '\n' > "$GADGET_DIR/UDC" 2>/dev/null || true
+				usleep 200000 2>/dev/null || sleep 1
+				printf '\n' > "$LUN_DIR/file" 2>/dev/null || true
+				printf '%s\n' "$udc" > "$GADGET_DIR/UDC" 2>/dev/null || true
+				sync 2>/dev/null || true
+			fi
+		fi
+	fi
+}
+
+unmount_sd() {
+	if [ -n "$ROOT" ]; then
+		rm -f "$MOCK_MOUNT_FLAG"
+		return 0
+	fi
+	sync 2>/dev/null || true
+	if is_sd_mounted; then
+		if command -v fuser >/dev/null 2>&1; then
+			fuser -km "$MOUNT_POINT" >/dev/null 2>&1 || true
+		elif command -v lsof >/dev/null 2>&1; then
+			pids=$(lsof 2>/dev/null | awk -v mp="$MOUNT_POINT" 'index($0, mp) { print $1 }' | sort -u)
+			[ -n "$pids" ] && kill $pids 2>/dev/null || true
+			sleep 1
+		fi
+		umount "$MOUNT_POINT" 2>/dev/null || umount -l "$MOUNT_POINT" 2>/dev/null || return 1
+		sync 2>/dev/null || true
+	fi
+	return 0
+}
+
+mount_sd() {
+	mkdir -p "$(dirname "$HOLD_FLAG")"
+	printf '1\n' > "$HOLD_FLAG"
+	disconnect_usb_lun
+	if ! sd_present; then
+		return 1
+	fi
+	if [ -n "$ROOT" ]; then
+		mkdir -p "$MOUNT_POINT" "$(dirname "$MOCK_MOUNT_FLAG")"
+		printf '1\n' > "$MOCK_MOUNT_FLAG"
+		return 0
+	fi
+	# Refresh partition table & discard stale host-written cache
+	usleep 300000 2>/dev/null || sleep 1
+	if command -v blockdev >/dev/null 2>&1 && [ -b "$SD_DEV" ]; then
+		blockdev --rereadpt "$SD_DEV" >/dev/null 2>&1 || true
+	fi
+	mdev -s >/dev/null 2>&1 || true
+	usleep 200000 2>/dev/null || true
+	if is_sd_mounted; then
+		return 0
+	fi
+	part=$(sd_part_for_mount)
+	[ -n "$part" ] || return 1
+	mkdir -p "$MOUNT_POINT"
+	mount -t auto -o noatime "$part" "$MOUNT_POINT" 2>/dev/null || return 1
+	return 0
+}
+
+export_usb() {
+	rw_mode="${1:-rw}"
+	if ! gadget_ready; then
+		return 2
+	fi
+	blk=$(sd_block_for_usb)
+	if [ -z "$blk" ]; then
+		return 1
+	fi
+	disconnect_usb_lun
+	if [ "$rw_mode" = "ro" ]; then
+		if ! is_sd_mounted; then
+			mount_sd >/dev/null 2>&1 || true
+		fi
+		rm -f "$HOLD_FLAG"
+		printf '1\n' > "$LUN_DIR/ro" 2>/dev/null || return 3
+	else
+		rm -f "$HOLD_FLAG"
+		unmount_sd || return 4
+		printf '0\n' > "$LUN_DIR/ro" 2>/dev/null || return 3
+	fi
+	printf '%s\n' "$blk" > "$LUN_DIR/file" 2>/dev/null || return 5
+	return 0
+}
+
+list_sd_images_json() {
+	out=""
+	for dir in "$MOUNT_POINT" "$RAMDISK_MNT"; do
+		if [ "$dir" = "$MOUNT_POINT" ]; then
+			is_sd_mounted || continue
+		else
+			is_ramdisk_mounted || continue
+		fi
+		[ -d "$dir" ] || continue
+		for f in "$dir"/*.bin "$dir"/rootfs.squashfs "$dir"/uImage "$dir"/uImage.*; do
+			[ -f "$f" ] || continue
+			bn=$(basename "$f")
+			sz=$(wc -c < "$f" 2>/dev/null | tr -d ' \r\n')
+			[ -n "$sz" ] || sz=0
+			entry="{\"name\":\"$(json_esc "$bn")\",\"size\":$sz}"
+			out="${out:+${out},}${entry}"
+		done
+	done
+	printf '[%s]' "$out"
+}
+
+print_status() {
+	extra_msg="${1:-}"
+	m=$(get_mode)
+	gr="false"; gadget_ready && gr="true"
+	sp="false"; sd_present && sp="true"
+	sm="false"; is_sd_mounted && sm="true"
+	re="false"; ramdisk_exists && re="true"
+	rmnt="false"; is_ramdisk_mounted && rmnt="true"
+	lf=$(lun_file_val)
+	ue="false"; [ -n "$lf" ] && ue="true"
+	uro=$(lun_ro_val)
+	tty_ok="false"; [ -c "${ROOT}/dev/ttyGS0" ] && tty_ok="true"
+	imgs=$(list_sd_images_json)
+	if [ -n "$extra_msg" ]; then
+		printf '{"ok":true,"mode":"%s","gadget_ready":%s,"tty":"/dev/ttyGS0","tty_ready":%s,"sd_present":%s,"sd_mounted":%s,"mount_point":"/mnt/mmcblk0p1","ramdisk_active":%s,"ramdisk_mounted":%s,"ramdisk_mount_point":"/mnt/usb-ramdisk","usb_exported":%s,"usb_ro":%s,"lun_file":"%s","images":%s,"msg":"%s"}\n' \
+			"$m" "$gr" "$tty_ok" "$sp" "$sm" "$re" "$rmnt" "$ue" "$uro" "$(json_esc "$lf")" "$imgs" "$(json_esc "$extra_msg")"
+	else
+		printf '{"ok":true,"mode":"%s","gadget_ready":%s,"tty":"/dev/ttyGS0","tty_ready":%s,"sd_present":%s,"sd_mounted":%s,"mount_point":"/mnt/mmcblk0p1","ramdisk_active":%s,"ramdisk_mounted":%s,"ramdisk_mount_point":"/mnt/usb-ramdisk","usb_exported":%s,"usb_ro":%s,"lun_file":"%s","images":%s}\n' \
+			"$m" "$gr" "$tty_ok" "$sp" "$sm" "$re" "$rmnt" "$ue" "$uro" "$(json_esc "$lf")" "$imgs"
+	fi
+}
+
+print_err() {
+	printf '{"ok":false,"error":"%s","msg":"%s"}\n' "$(json_esc "$1")" "$(json_esc "${2:-$1}")"
+	exit 1
+}
+
+read_magic_hex() {
+	if command -v hexdump >/dev/null 2>&1; then
+		hexdump -vn 4 -e '4/1 "%02x"' "$1" 2>/dev/null
+	elif command -v od >/dev/null 2>&1; then
+		od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n'
+	elif command -v xxd >/dev/null 2>&1; then
+		xxd -l 4 -p "$1" 2>/dev/null | tr -d '\n'
+	fi
+}
+
+rootfs_part_max_bytes() {
+	max_b=7340032
+	if [ -z "$ROOT" ] && [ -r /proc/mtd ]; then
+		hex_sz=$(awk '$4 == "\"rootfs\"" { print $2; exit }' /proc/mtd 2>/dev/null)
+		if [ -n "$hex_sz" ]; then
+			dec_sz=$((0x$hex_sz))
+			[ "$dec_sz" -gt 0 ] && max_b="$dec_sz"
+		fi
+	fi
+	printf '%s' "$max_b"
+}
+
+validate_firmware_file() {
+	fw="$1"
+	[ -f "$fw" ] || print_err "image_not_found" "Firmware image not found: $fw"
+	sz=$(wc -c < "$fw" 2>/dev/null | tr -d ' \r\n')
+	[ -n "$sz" ] && [ "$sz" -gt 4096 ] || print_err "invalid_image_size" "Image file is empty or too small"
+	magic=$(read_magic_hex "$fw")
+	case "$magic" in
+		06050403)
+			[ "$sz" -le 16777216 ] || print_err "image_too_large" "Full image exceeds 16 MiB SPI NOR"
+			;;
+		27051956)
+			[ "$sz" -le 1638400 ] || print_err "kernel_too_large" "uImage exceeds 1600 KiB kernel partition"
+			;;
+		68737173)
+			max_rf=$(rootfs_part_max_bytes)
+			[ "$sz" -le "$max_rf" ] || print_err "rootfs_too_large" "rootfs.squashfs exceeds rootfs partition ($max_rf bytes)"
+			;;
+		*)
+			print_err "invalid_image_magic" "Unrecognized firmware header (magic=$magic; expected full .bin, uImage, or squashfs)"
+			;;
+	esac
+}
+
+resolve_sd_image() {
+	req="${1:-auto}"
+	if [ -z "$req" ] || [ "$req" = "auto" ]; then
+		for base in "$MOUNT_POINT" "$RAMDISK_MNT"; do
+			for cand in \
+				"$base/thingino-wyze_bulbcam_t41nq_gc3003a_atbm6062s.bin" \
+				"$base"/thingino-*.bin \
+				"$base/rootfs.squashfs" \
+				"$base/uImage"; do
+				if [ -f "$cand" ]; then
+					printf '%s' "$cand"
+					return 0
+				fi
+			done
+		done
+		return 1
+	fi
+	case "$req" in
+		*..* | *" "* | *";"* | *"|"* | *"&"* | *'$'*)
+			return 2
+			;;
+		/*)
+			# Allow explicit absolute path only inside /mnt/mmcblk0p1, /mnt/usb-ramdisk, or /tmp
+			case "$req" in
+				"$MOUNT_POINT"/*|"$RAMDISK_MNT"/*|/mnt/mmcblk0p1/*|/mnt/usb-ramdisk/*|/tmp/*)
+					[ -f "$req" ] && { printf '%s' "$req"; return 0; }
+					return 1
+					;;
+				*) return 2 ;;
+			esac
+			;;
+		*)
+			for base in "$MOUNT_POINT" "$RAMDISK_MNT"; do
+				cand="$base/$req"
+				[ -f "$cand" ] && { printf '%s' "$cand"; return 0; }
+			done
+			return 1
+			;;
+	esac
+}
+
+apply_saved_mode() {
+	m=$(get_mode)
+	case "$m" in
+		off|manual)
+			disconnect_usb_lun
+			sd_present && mount_sd >/dev/null 2>&1 || true
+			;;
+		auto_rw)
+			if sd_present; then
+				export_usb rw >/dev/null 2>&1 || true
+			else
+				disconnect_usb_lun
+			fi
+			;;
+		auto_ro)
+			if sd_present; then
+				export_usb ro >/dev/null 2>&1 || true
+			else
+				disconnect_usb_lun
+			fi
+			;;
+	esac
+}
+
+cmd="${1:-status}"
+shift 2>/dev/null || true
+
+case "$cmd" in
+	status)
+		print_status
+		;;
+
+	mode)
+		new_mode="${1:-}"
+		case "$new_mode" in
+			off|manual|auto_rw|auto_ro) ;;
+			*) print_err "invalid_mode" "Mode must be one of: off, manual, auto_rw, auto_ro" ;;
+		esac
+		rm -f "$HOLD_FLAG"
+		save_mode "$new_mode"
+		apply_saved_mode
+		print_status "USB storage mode set to $new_mode"
+		;;
+
+	export|on|share)
+		m=$(get_mode)
+		if [ "$m" = "off" ]; then
+			print_err "usb_storage_off" "USB storage mode is OFF; switch to manual, auto_rw, or auto_ro first"
+		fi
+		rw_arg="${1:-rw}"
+		case "$rw_arg" in
+			rw|ro) ;;
+			*) print_err "invalid_access" "Expected rw or ro" ;;
+		esac
+		if export_usb "$rw_arg"; then
+			print_status "SD card exported over USB ($rw_arg)"
+		else
+			rc=$?
+			case "$rc" in
+				1) print_err "no_sd_card" "No microSD card inserted" ;;
+				2) print_err "gadget_not_ready" "USB ConfigFS mass storage gadget is not active" ;;
+				4) print_err "umount_busy" "Could not unmount SD card from Linux" ;;
+				*) print_err "export_failed" "Failed to attach SD card to USB LUN (rc=$rc)" ;;
+			esac
+		fi
+		;;
+
+	ramdisk|ram)
+		sz_mb="${1:-20}"
+		if export_ramdisk "$sz_mb"; then
+			print_status "Virtual ${sz_mb} MiB USB RAM drive exported (no SD card required)"
+		else
+			rc=$?
+			case "$rc" in
+				2) print_err "gadget_not_ready" "USB ConfigFS mass storage gadget is not active" ;;
+				6) print_err "invalid_size" "RAM disk size must be 4..32 MiB" ;;
+				*) print_err "ramdisk_failed" "Failed to export USB RAM drive (rc=$rc)" ;;
+			esac
+		fi
+		;;
+
+	ramdisk-off|ram-off)
+		case "$(lun_file_val)" in
+			*usb-ramdisk.img*) disconnect_usb_lun ;;
+		esac
+		unmount_ramdisk || true
+		rm -f "$RAMDISK_IMG"
+		print_status "USB RAM drive removed and RAM freed"
+		;;
+
+	mount|unexport|off|disconnect|sd-mount)
+		disconnect_usb_lun
+		mounted_any=0
+		if sd_present; then
+			if mount_sd; then
+				mounted_any=1
+			else
+				print_err "mount_failed" "USB storage disconnected, but failed to mount SD card"
+			fi
+		fi
+		if ramdisk_exists; then
+			if mount_ramdisk; then
+				mounted_any=2
+			else
+				print_err "ramdisk_mount_failed" "USB storage disconnected, but failed to mount USB RAM drive"
+			fi
+		fi
+		case "$mounted_any" in
+			1) print_status "USB storage disconnected and SD card mounted at /mnt/mmcblk0p1" ;;
+			2) print_status "USB storage disconnected and USB RAM drive mounted at /mnt/usb-ramdisk" ;;
+			*) print_status "USB storage disconnected (no SD card or RAM drive present)" ;;
+		esac
+		;;
+
+	flash|flash-app)
+		target_img="auto"
+		bg_mode=0
+		full_mode=0
+		wipe_data=0
+		for a in "$@"; do
+			case "$a" in
+				--background) bg_mode=1 ;;
+				--full) full_mode=1 ;;
+				--wipe-data) wipe_data=1 ;;
+				--yes) ;;
+				*) target_img="$a" ;;
+			esac
+		done
+		# Always disconnect USB storage & cleanly mount SD / RAM drive before flashing
+		disconnect_usb_lun
+		if sd_present && ! is_sd_mounted; then
+			mount_sd || print_err "mount_failed" "Could not mount SD card to read firmware image"
+		fi
+		if ramdisk_exists && ! is_ramdisk_mounted; then
+			mount_ramdisk || print_err "ramdisk_mount_failed" "Could not mount USB RAM drive to read firmware image"
+		fi
+		img_path=$(resolve_sd_image "$target_img") || {
+			rc=$?
+			[ "$rc" -eq 2 ] && print_err "invalid_image_path" "Invalid firmware filename or path"
+			print_err "image_not_found" "No flashable firmware image (.bin, rootfs.squashfs, uImage) found on SD or USB RAM drive"
+		}
+		validate_firmware_file "$img_path"
+		if [ -n "$ROOT" ]; then
+			# Mock-root test mode: record planned flash without touching host
+			mkdir -p "${ROOT}/run"
+			printf '%s\n' "$img_path" > "${ROOT}/run/usb-sdcard.last_flash"
+			if [ "$full_mode" -eq 0 ]; then
+				print_status "Verified image $(basename "$img_path"); bootloader-safe app flash scheduled (mock)"
+			else
+				print_status "Verified image $(basename "$img_path"); full flash scheduled (mock)"
+			fi
+			exit 0
+		fi
+		if [ "$full_mode" -eq 0 ] && [ -x "$APPFLASH_BIN" ]; then
+			set -- flash "$img_path"
+			[ "$wipe_data" -eq 1 ] && set -- "$@" --wipe-data
+			[ "$bg_mode" -eq 1 ] && set -- "$@" --background
+			if [ "$bg_mode" -eq 1 ]; then
+				"$APPFLASH_BIN" "$@" >/dev/null 2>&1 || print_err "flash_failed" "App flash failed"
+				print_status "USB storage disconnected; bootloader-safe update started for $(basename "$img_path")"
+			else
+				exec "$APPFLASH_BIN" "$@"
+			fi
+		else
+			[ -x "$SYSUPGRADE_BIN" ] || print_err "sysupgrade_missing" "Missing $SYSUPGRADE_BIN"
+			if [ "$bg_mode" -eq 1 ]; then
+				( sleep 2; "$SYSUPGRADE_BIN" -x "$img_path" >/tmp/usb-sdcard-flash.log 2>&1 ) &
+				print_status "USB storage disconnected; flashing $(basename "$img_path") via sysupgrade"
+			else
+				echo "Disconnecting USB storage & flashing $img_path via $SYSUPGRADE_BIN -x ..."
+				exec "$SYSUPGRADE_BIN" -x "$img_path"
+			fi
+		fi
+		;;
+
+	apply)
+		apply_saved_mode
+		;;
+
+	hotplug-add)
+		[ -f "$HOLD_FLAG" ] && exit 0
+		m=$(get_mode)
+		case "$m" in
+			auto_rw)
+				export_usb rw >/dev/null 2>&1 || true
+				# Exit 10 signals /lib/mdev/automount to skip mounting in Linux
+				exit 10
+				;;
+			*)
+				exit 0
+				;;
+		esac
+		;;
+
+	hotplug-postmount)
+		[ -f "$HOLD_FLAG" ] && exit 0
+		m=$(get_mode)
+		if [ "$m" = "auto_ro" ]; then
+			export_usb ro >/dev/null 2>&1 || true
+		fi
+		exit 0
+		;;
+
+	hotplug-remove)
+		rm -f "$HOLD_FLAG"
+		disconnect_usb_lun
+		exit 0
+		;;
+
+	-h|--help|help)
+		cat <<'EOF'
+Usage: usb-sdcard <command> [args]
+  status                           Show JSON status of USB gadget, SD card, RAM drive, and images
+  mode <off|manual|auto_rw|auto_ro> Switch and persist USB storage mode
+  export [rw|ro]                   Export SD card over USB (rw unmounts SD in Linux first)
+  ramdisk [size_mb]                Export a virtual FAT32 USB RAM drive (4..32 MiB, no SD card needed!)
+  ramdisk-off                      Disconnect, unmount, and delete the USB RAM drive
+  mount                            Disconnect USB storage and mount SD (/mnt/mmcblk0p1) or RAM drive (/mnt/usb-ramdisk)
+  flash [image|auto] [--wipe-data] [--full] [--background]
+                                   Disconnect USB, mount SD/RAM drive, verify magic, and flash (keeps bootloader by default; --full flashes entire NOR)
+EOF
+		;;
+
+	*)
+		print_err "unknown_command" "Unknown command '$cmd' (try: usb-sdcard --help)"
+		;;
+esac

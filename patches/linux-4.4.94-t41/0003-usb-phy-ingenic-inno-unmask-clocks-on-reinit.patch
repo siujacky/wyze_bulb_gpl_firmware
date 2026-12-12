@@ -1,0 +1,35 @@
+From: Wyze Bulb Cam GPL Maintainers
+Subject: [PATCH] usb: phy: ingenic-inno: unmask clocks and clear LPM on peripheral re-init
+
+In DWC2 peripheral mode (`CONFIG_USB_DWC2_PERIPHERAL=y`), `dwc2_driver_probe()`
+disables low-level hardware after registering the UDC, invoking `iphy_shutdown()`
+-> `iphy_set_suspend(x, 1)` which sets `CPM_CLKGR` bit 3, `OPCR_USB_PHY_GATE`,
+and `PHY_SUSPEND_LPM = 0x8`. When a USB gadget driver (e.g. `g_serial`) later
+binds and calls `dwc2_hsotg_udc_start()` -> `iphy_init()`, those gates must be
+cleared (matching Thingino's 5.15 Ingenic INNO PHY fix) so the peripheral PHY
+wakes up and enumerates cleanly on the USB host.
+
+Signed-off-by: Wyze Bulb Cam GPL Maintainers
+---
+--- a/drivers/usb/phy/phy-ingenic-inno.c
++++ b/drivers/usb/phy/phy-ingenic-inno.c
+@@ -152,6 +152,10 @@
+ 
+ 	spin_lock_irqsave(&iphy->phy_lock, flags);
+ 
++	/* Undo clock gating that iphy_set_suspend(1) / iphy_shutdown may have set */
++	inno_usbphy_update_bits(x, CPM_CLKGR, (1 << 3), 0);
++	inno_usbphy_update_bits(x, CPM_OPCR, OPCR_USB_PHY_GATE, 0);
++
+ 	usbpcr1 = inno_usbphy_read(x, CPM_USBPCR1);
+ 	usbpcr1 |= USBPCR1_DPPULLDOWN | USBPCR1_DMPULLDOWN;
+ 	inno_usbphy_write(x, usbpcr1, CPM_USBPCR1);
+@@ -179,6 +183,8 @@
+ 	udelay(10);
+ 	inno_usbphy_update_bits(x, CPM_SRBC, SRBC_USB_SR, 0);
+ 
++	usb_phy_writeb(0x0, iphy->base + PHY_SUSPEND_LPM);
++
+ 	reg = usb_phy_readb(iphy->base + PHY_RX_SQU_TRI);
+ 	reg &= ~(0xf << 3);
+ 	reg |= PHY_RX_SQU_TRI_125MV << 3;

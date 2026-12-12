@@ -1,0 +1,29 @@
+proc: pass the X-CCTV-Request CSRF header to CGI as HTTP_X_CCTV_REQUEST
+
+uhttpd exports only a fixed list of request headers to CGI scripts
+(proc_header_env). Our Apple HIG Web UI and OpenAPI 3.0.3 REST API
+require `X-CCTV-Request: 1` on mutating POST endpoints to block
+cross-origin form CSRF. Export `x-cctv-request` as `HTTP_X_CCTV_REQUEST`
+in the same shape as 0006 (X-API-Key) and 0007 (Range).
+
+diff --git a/proc.c b/proc.c
+--- a/proc.c
++++ b/proc.c
+@@ -40,7 +40,8 @@
+ 	__header(http_auth_user, http-auth-user) \
+ 	__header(http_auth_pass, http-auth-pass) \
+ 	__header(x_api_key, x-api-key) \
+-	__header(range, range)
++	__header(range, range) \
++	__header(x_cctv_request, x-cctv-request)
+ 
+ #undef __header
+ #define __header __enum_header
+@@ -75,6 +76,7 @@
+ 	{ "HTTP_AUTH_PASS", HDR_http_auth_pass },
+ 	{ "HTTP_X_API_KEY", HDR_x_api_key },
+ 	{ "HTTP_RANGE", HDR_range },
++	{ "HTTP_X_CCTV_REQUEST", HDR_x_cctv_request },
+ 	{ "CONTENT_TYPE", HDR_content_type },
+ 	{ "CONTENT_LENGTH", HDR_content_length },
+ };

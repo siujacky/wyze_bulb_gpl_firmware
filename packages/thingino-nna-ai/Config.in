@@ -1,0 +1,7 @@
+config BR2_PACKAGE_THINGINO_NNA_AI
+	bool "thingino-nna-ai (Ingenic T41 NNA Mars AI object detection)"
+	help
+	  100% open-source GPLv3/MIT on-device AI object detection for Ingenic T41
+	  using /dev/soc-nna direct mmap (cached 8 MB nmem + write-combining 384 KB
+	  ORAM + 512-bit MXUv3 SIMD). Based on opensensor/thingino-accel Mars runtime.
+	  Installs /usr/bin/mars-detect, /usr/sbin/wyze-ai-ctl, and /etc/init.d/S96wyze-ai.

@@ -1,0 +1,16 @@
+# Built firmware images, vendor flashers, and local release artifacts
+# (Published separately as GitHub Release assets)
+release/
+
+# Python bytecode & build artifacts
+__pycache__/
+*.py[cod]
+*.o
+*.so
+*.a
+*.bin
+*.squashfs
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db

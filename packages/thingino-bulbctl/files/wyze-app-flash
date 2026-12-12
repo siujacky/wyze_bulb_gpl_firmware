@@ -1,0 +1,336 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# wyze-app-flash — Bootloader-safe firmware/application updater for Wyze Bulb Cam (T41NQ).
+# Strictly NEVER touches mtd0 (boot), mtd1 (env), mtd2 (backup), or mtd6 (all).
+# Flashes ONLY kernel (mtd3), rootfs (mtd4), and optionally data (mtd5 if --wipe-data).
+#
+# Supports:
+#   - Full 16 MiB thingino-*.bin (magic 06050403): extracts & flashes kernel + rootfs (+ data if --wipe-data)
+#   - Standalone rootfs.squashfs (magic 68737173): flashes rootfs (mtd4) only
+#   - Standalone uImage          (magic 27051956): flashes kernel (mtd3) only
+#
+# Usage:
+#   wyze-app-flash status
+#   wyze-app-flash verify <file>
+#   wyze-app-flash flash <file> [--wipe-data] [--background]
+
+set -u
+
+ROOT="${WYZE_FLASH_ROOT:-${WYZE_API_ROOT:-}}"
+UPLOAD_FILE="${ROOT}/tmp/ota-upload.bin"
+LOG_FILE="${ROOT}/tmp/appflash.log"
+STAGE_DIR="${ROOT}/tmp/appflash"
+PROC_MTD="${ROOT}/proc/mtd"
+[ -r "$PROC_MTD" ] || PROC_MTD="/proc/mtd"
+
+json_esc() {
+	printf '%s' "$1" | awk '{
+		gsub(/\\/, "\\\\");
+		gsub(/"/, "\\\"");
+		gsub(/\r/, "");
+		gsub(/\t/, "\\t");
+		printf "%s", (NR>1 ? "\\n" : "") $0;
+	}'
+}
+
+print_err() {
+	printf '{"ok":false,"error":"%s","msg":"%s"}\n' "$(json_esc "$1")" "$(json_esc "${2:-$1}")"
+	exit 1
+}
+
+read_hex4() {
+	file="$1"
+	off="${2:-0}"
+	if command -v hexdump >/dev/null 2>&1; then
+		hexdump -s "$off" -vn 4 -e '4/1 "%02x"' "$file" 2>/dev/null
+	elif command -v od >/dev/null 2>&1; then
+		od -An -tx1 -j "$off" -N 4 "$file" 2>/dev/null | tr -d ' \n'
+	elif command -v xxd >/dev/null 2>&1; then
+		xxd -s "$off" -l 4 -p "$file" 2>/dev/null | tr -d '\n'
+	fi
+}
+
+file_sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" 2>/dev/null | awk '{print $1}'
+	else
+		printf ''
+	fi
+}
+
+# Read MTD layout from /proc/mtd (or Wyze T41NQ defaults in mock mode)
+read_mtd_layout() {
+	K_DEV="mtd3"; K_OFF=458752;  K_SZ=1638400
+	R_DEV="mtd4"; R_OFF=2097152; R_SZ=6946816
+	D_DEV="mtd5"; D_OFF=9043968; D_SZ=7733248
+	if [ -z "$ROOT" ] && [ -r /proc/mtd ] && grep -q '"kernel"' /proc/mtd 2>/dev/null; then
+		cur=0
+		while read -r dev sz _ name; do
+			dev="${dev%:}"
+			name="${name#\"}"
+			name="${name%\"}"
+			case "$name" in
+				all|upgrade|'') continue ;;
+			esac
+			sz_dec=$((0x$sz))
+			case "$name" in
+				kernel) K_DEV="$dev"; K_OFF="$cur"; K_SZ="$sz_dec" ;;
+				rootfs) R_DEV="$dev"; R_OFF="$cur"; R_SZ="$sz_dec" ;;
+				data)   D_DEV="$dev"; D_OFF="$cur"; D_SZ="$sz_dec" ;;
+			esac
+			cur=$((cur + sz_dec))
+		done <<EOF
+$(tail -n +2 /proc/mtd)
+EOF
+	fi
+}
+
+inspect_image() {
+	fw="$1"
+	wipe_data="${2:-0}"
+	[ -f "$fw" ] || print_err "image_not_found" "Firmware file not found: $fw"
+	IMG_SZ=$(wc -c < "$fw" 2>/dev/null | tr -d ' \r\n')
+	[ -n "$IMG_SZ" ] && [ "$IMG_SZ" -gt 4096 ] || print_err "invalid_image_size" "Image file is empty or too small"
+	read_mtd_layout
+	MAGIC=$(read_hex4 "$fw" 0)
+	case "$MAGIC" in
+		06050403)
+			min_need=$((R_OFF + 4096))
+			[ "$IMG_SZ" -ge "$min_need" ] || print_err "truncated_full_image" "Full image too small to contain kernel+rootfs"
+			[ "$IMG_SZ" -le 16777216 ] || print_err "image_too_large" "Full image exceeds 16 MiB SPI NOR"
+			km=$(read_hex4 "$fw" "$K_OFF")
+			rm=$(read_hex4 "$fw" "$R_OFF")
+			[ "$km" = "27051956" ] || print_err "bad_kernel_offset_magic" "No uImage found at kernel offset $K_OFF (got $km; partition layout mismatch)"
+			[ "$rm" = "68737173" ] || print_err "bad_rootfs_offset_magic" "No SquashFS found at rootfs offset $R_OFF (got $rm; partition layout mismatch)"
+			IMG_TYPE="full_keep_boot"
+			if [ "$wipe_data" = "1" ] && [ "$IMG_SZ" -ge $((D_OFF + 65536)) ]; then
+				PARTS_JSON='["kernel","rootfs","data"]'
+				PARTS_LIST="kernel rootfs data"
+			else
+				PARTS_JSON='["kernel","rootfs"]'
+				PARTS_LIST="kernel rootfs"
+			fi
+			;;
+		68737173)
+			[ "$IMG_SZ" -le "$R_SZ" ] || print_err "rootfs_too_large" "rootfs.squashfs ($IMG_SZ B) exceeds rootfs partition ($R_SZ B)"
+			IMG_TYPE="rootfs"
+			PARTS_JSON='["rootfs"]'
+			PARTS_LIST="rootfs"
+			;;
+		27051956)
+			[ "$IMG_SZ" -le "$K_SZ" ] || print_err "kernel_too_large" "uImage ($IMG_SZ B) exceeds kernel partition ($K_SZ B)"
+			IMG_TYPE="kernel"
+			PARTS_JSON='["kernel"]'
+			PARTS_LIST="kernel"
+			;;
+		*)
+			print_err "invalid_image_magic" "Unrecognized header magic=$MAGIC (expected full .bin, rootfs.squashfs, or uImage)"
+			;;
+	esac
+	IMG_SHA=$(file_sha256 "$fw")
+}
+
+print_status() {
+	staged="false"
+	staged_name=""
+	staged_sz=0
+	staged_type=""
+	staged_sha=""
+	staged_parts="[]"
+	if [ -f "$UPLOAD_FILE" ]; then
+		if ( inspect_image "$UPLOAD_FILE" 0 ) >/dev/null 2>&1; then
+			inspect_image "$UPLOAD_FILE" 0
+			staged="true"
+			staged_name=$(basename "$UPLOAD_FILE")
+			staged_sz="$IMG_SZ"
+			staged_type="$IMG_TYPE"
+			staged_sha="$IMG_SHA"
+			staged_parts="$PARTS_JSON"
+		fi
+	fi
+	log_tail=""
+	flashing="false"
+	if [ -f "$LOG_FILE" ]; then
+		log_tail=$(tail -n 30 "$LOG_FILE" 2>/dev/null)
+		if [ -f "${STAGE_DIR}/running" ]; then
+			flashing="true"
+		fi
+	fi
+	printf '{"ok":true,"firmware":"wyze-bulbcam-thingino v1.0","platform":"wyze-bulbcam-t41nq","status":"Healthy (GPL Thingino SquashFS)","bootloader_protected":true,"flashing":%s,"staged":%s,"staged_name":"%s","staged_size":%s,"staged_type":"%s","staged_sha256":"%s","staged_partitions":%s,"log":"%s"}\n' \
+		"$flashing" "$staged" "$(json_esc "$staged_name")" "$staged_sz" "$(json_esc "$staged_type")" "$(json_esc "$staged_sha")" "$staged_parts" "$(json_esc "$log_tail")"
+}
+
+cmd="${1:-status}"
+shift 2>/dev/null || true
+
+case "$cmd" in
+	status)
+		print_status
+		;;
+
+	verify)
+		fw="${1:-$UPLOAD_FILE}"
+		wipe=0
+		for a in "$@"; do
+			[ "$a" = "--wipe-data" ] && wipe=1
+		done
+		inspect_image "$fw" "$wipe"
+		printf '{"ok":true,"file":"%s","type":"%s","size":%s,"sha256":"%s","partitions":%s,"bootloader_untouched":true}\n' \
+			"$(json_esc "$(basename "$fw")")" "$IMG_TYPE" "$IMG_SZ" "$IMG_SHA" "$PARTS_JSON"
+		;;
+
+	flash)
+		fw=""
+		wipe=0
+		bg=0
+		for a in "$@"; do
+			case "$a" in
+				--wipe-data) wipe=1 ;;
+				--background) bg=1 ;;
+				*) fw="$a" ;;
+			esac
+		done
+		[ -n "$fw" ] || fw="$UPLOAD_FILE"
+		inspect_image "$fw" "$wipe"
+
+		if [ -n "$ROOT" ]; then
+			mkdir -p "${ROOT}/run"
+			printf 'file=%s\ntype=%s\npartitions=%s\nwipe_data=%s\nbootloader_untouched=1\n' \
+				"$fw" "$IMG_TYPE" "$PARTS_LIST" "$wipe" > "${ROOT}/run/wyze-app-flash.last"
+			printf '{"ok":true,"file":"%s","type":"%s","size":%s,"sha256":"%s","partitions":%s,"bootloader_untouched":true,"msg":"Verified %s (%s); bootloader mtd0/mtd1 untouched (mock)"}\n' \
+				"$(json_esc "$(basename "$fw")")" "$IMG_TYPE" "$IMG_SZ" "$IMG_SHA" "$PARTS_JSON" "$(json_esc "$(basename "$fw")")" "$PARTS_LIST"
+			exit 0
+		fi
+
+		# Stage self-contained tmpfs busybox + extracted slices so erasing rootfs cannot kill the flasher
+		rm -rf "$STAGE_DIR"
+		mkdir -p "$STAGE_DIR/bin"
+		cp -f /bin/busybox "$STAGE_DIR/bin/busybox" || print_err "stage_failed" "Failed copying busybox to tmpfs"
+		chmod 0755 "$STAGE_DIR/bin/busybox"
+		for app in sh dd flashcp flash_eraseall sync reboot sleep killall pidof watchdog date rm echo wc touch; do
+			ln -sf busybox "$STAGE_DIR/bin/$app"
+		done
+
+		# Extract only the target slices (NEVER mtd0/mtd1/mtd2)
+		K_IMG=""
+		R_IMG=""
+		D_IMG=""
+		case "$IMG_TYPE" in
+			full_keep_boot)
+				K_IMG="$STAGE_DIR/kernel.bin"
+				R_IMG="$STAGE_DIR/rootfs.bin"
+				dd if="$fw" of="$K_IMG" bs=4096 skip=$((K_OFF / 4096)) count=$((K_SZ / 4096)) 2>/dev/null || print_err "extract_failed" "Failed extracting kernel slice"
+				dd if="$fw" of="$R_IMG" bs=4096 skip=$((R_OFF / 4096)) count=$((R_SZ / 4096)) 2>/dev/null || print_err "extract_failed" "Failed extracting rootfs slice"
+				if [ "$wipe" = "1" ] && [ "$IMG_SZ" -ge $((D_OFF + 65536)) ]; then
+					D_IMG="$STAGE_DIR/data.bin"
+					rem=$((IMG_SZ - D_OFF))
+					[ "$rem" -gt "$D_SZ" ] && rem="$D_SZ"
+					dd if="$fw" of="$D_IMG" bs=4096 skip=$((D_OFF / 4096)) count=$((rem / 4096)) 2>/dev/null || print_err "extract_failed" "Failed extracting data slice"
+				fi
+				# Free source upload file in /tmp once slices are extracted to save RAM
+				[ "$fw" = "$UPLOAD_FILE" ] && rm -f "$UPLOAD_FILE"
+				;;
+			rootfs)
+				R_IMG="$STAGE_DIR/rootfs.bin"
+				if [ "$fw" = "$UPLOAD_FILE" ]; then
+					mv -f "$fw" "$R_IMG" || print_err "stage_failed" "Failed moving rootfs image"
+				else
+					cp -f "$fw" "$R_IMG" || print_err "stage_failed" "Failed staging rootfs image"
+				fi
+				;;
+			kernel)
+				K_IMG="$STAGE_DIR/kernel.bin"
+				if [ "$fw" = "$UPLOAD_FILE" ]; then
+					mv -f "$fw" "$K_IMG" || print_err "stage_failed" "Failed moving kernel image"
+				else
+					cp -f "$fw" "$K_IMG" || print_err "stage_failed" "Failed staging kernel image"
+				fi
+				;;
+		esac
+
+		cat > "$STAGE_DIR/run.sh" <<EOF
+#!$STAGE_DIR/bin/sh
+export PATH="$STAGE_DIR/bin"
+trap '' HUP INT TERM
+touch "$STAGE_DIR/running"
+exec >"$LOG_FILE" 2>&1
+
+echo "=== Wyze Bulb Cam App Update (Bootloader Protected) started at \$(date) ==="
+echo "Bootloader mtd0 (boot), mtd1 (env), mtd2 (backup): UNTOUCHED"
+
+# Stop media streamer to free RAM
+killall prudynt 2>/dev/null || true
+sleep 1
+pidof prudynt >/dev/null 2>&1 && killall -9 prudynt 2>/dev/null || true
+
+# Take over hardware watchdog from tmpfs so erasing rootfs cannot trip WDT
+if [ -c /dev/watchdog ]; then
+	killall watchdog 2>/dev/null || true
+	sleep 1
+	watchdog -T 15 -t 5 -F /dev/watchdog &
+fi
+
+do_flash() {
+	part_name="\$1"
+	mtd_path="\$2"
+	img_path="\$3"
+	echo "Flashing \$part_name -> \$mtd_path (\$(wc -c < "\$img_path" 2>/dev/null) bytes)..."
+	if flashcp -v -A "\$img_path" "\$mtd_path" 2>&1; then
+		sync
+		return 0
+	fi
+	flash_eraseall "\$mtd_path" 2>&1 || true
+	flashcp -v "\$img_path" "\$mtd_path" 2>&1 || return 1
+	sync
+	return 0
+}
+
+ok=1
+if [ -n "$K_IMG" ] && [ -f "$K_IMG" ]; then
+	do_flash "kernel" "/dev/$K_DEV" "$K_IMG" || ok=0
+fi
+if [ "\$ok" = "1" ] && [ -n "$R_IMG" ] && [ -f "$R_IMG" ]; then
+	do_flash "rootfs" "/dev/$R_DEV" "$R_IMG" || ok=0
+fi
+if [ "\$ok" = "1" ] && [ -n "$D_IMG" ] && [ -f "$D_IMG" ]; then
+	do_flash "data" "/dev/$D_DEV" "$D_IMG" || ok=0
+fi
+
+rm -f "$STAGE_DIR/running"
+if [ "\$ok" = "1" ]; then
+	echo "=== App Update COMPLETE (Bootloader Untouched) at \$(date) — Rebooting in 3s ==="
+	sync
+	sleep 3
+	[ -w /proc/jz/reset/reset ] && echo wdt > /proc/jz/reset/reset 2>/dev/null || true
+	sleep 2
+	reboot -f
+else
+	echo "=== App Update FAILED — Bootloader is untouched; check log above ==="
+	killall watchdog 2>/dev/null || true
+fi
+EOF
+		chmod 0755 "$STAGE_DIR/run.sh"
+
+		if [ "$bg" -eq 1 ]; then
+			( sleep 2; exec "$STAGE_DIR/bin/sh" "$STAGE_DIR/run.sh" ) </dev/null >/dev/null 2>&1 &
+			printf '{"ok":true,"file":"%s","type":"%s","size":%s,"sha256":"%s","partitions":%s,"bootloader_untouched":true,"msg":"App update started (%s); bootloader mtd0/mtd1 untouched"}\n' \
+				"$(json_esc "$(basename "$fw")")" "$IMG_TYPE" "$IMG_SZ" "$IMG_SHA" "$PARTS_JSON" "$PARTS_LIST"
+		else
+			echo "Starting bootloader-safe app update ($PARTS_LIST)..."
+			exec "$STAGE_DIR/bin/sh" "$STAGE_DIR/run.sh"
+		fi
+		;;
+
+	-h|--help|help)
+		cat <<'EOF'
+Usage: wyze-app-flash <command> [args]
+  status                                  Show staged OTA upload & flash progress JSON
+  verify <file> [--wipe-data]             Validate image header & target partitions
+  flash <file> [--wipe-data] [--background] Flash kernel/rootfs (never touches bootloader mtd0/mtd1)
+EOF
+		;;
+
+	*)
+		print_err "unknown_command" "Unknown command '$cmd'"
+		;;
+esac

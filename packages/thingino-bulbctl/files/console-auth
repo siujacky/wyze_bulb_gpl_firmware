@@ -1,0 +1,71 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# console-auth — Toggle login prompt on serial consoles (UART ttyS1 & USB ttyGS0).
+# Default is OFF (passwordless root shell) until manually turned ON via Web UI or CLI.
+
+set -u
+
+ROOT="${WYZE_CONSOLE_ROOT:-${WYZE_API_ROOT:-}}"
+CONF_FILE="${ROOT}/etc/wyze-console-auth.conf"
+THINGINO_JSON="${ROOT}/etc/thingino.json"
+
+get_auth() {
+	v=""
+	if [ -f "$CONF_FILE" ]; then
+		v=$(awk -F= '$1 == "auth" { print $2; exit }' "$CONF_FILE" | tr -d '\r\n')
+	fi
+	if [ -z "$v" ] && command -v jct >/dev/null 2>&1 && [ -f "$THINGINO_JSON" ]; then
+		jv=$(jct "$THINGINO_JSON" get console.require_login 2>/dev/null | tr -d '\r\n"')
+		[ "$jv" = "true" ] && v="1"
+		[ "$jv" = "false" ] && v="0"
+	fi
+	[ "$v" = "1" ] && printf '1' || printf '0'
+}
+
+set_auth() {
+	val="$1"
+	mkdir -p "$(dirname "$CONF_FILE")"
+	printf 'auth=%s\n' "$val" > "${CONF_FILE}.tmp.$$"
+	mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
+	if [ -z "$ROOT" ] && command -v jct >/dev/null 2>&1 && [ -f "$THINGINO_JSON" ]; then
+		if [ "$val" = "1" ]; then
+			jct "$THINGINO_JSON" set console.require_login true >/dev/null 2>&1 || true
+		else
+			jct "$THINGINO_JSON" set console.require_login false >/dev/null 2>&1 || true
+		fi
+	fi
+	# Restart any idle getty prompt so the new setting applies immediately without reboot
+	if [ -z "$ROOT" ]; then
+		pkill -x getty 2>/dev/null || true
+	fi
+}
+
+print_status() {
+	a=$(get_auth)
+	req="false"; [ "$a" = "1" ] && req="true"
+	msg="${1:-}"
+	if [ -n "$msg" ]; then
+		printf '{"ok":true,"require_login":%s,"uart":"/dev/ttyS1","usb":"/dev/ttyGS0","msg":"%s"}\n' "$req" "$msg"
+	else
+		printf '{"ok":true,"require_login":%s,"uart":"/dev/ttyS1","usb":"/dev/ttyGS0"}\n' "$req"
+	fi
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+	status)
+		print_status
+		;;
+	on|1|true|enable)
+		set_auth 1
+		print_status "Console login prompt enabled (UART & USB)"
+		;;
+	off|0|false|disable)
+		set_auth 0
+		print_status "Console login prompt disabled (passwordless UART & USB shell)"
+		;;
+	*)
+		printf '{"ok":false,"error":"invalid_command","msg":"Usage: console-auth status|on|off"}\n'
+		exit 1
+		;;
+esac

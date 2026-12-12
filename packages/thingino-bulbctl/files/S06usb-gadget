@@ -1,0 +1,112 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Bring up composite USB peripheral gadget on T41NQ DWC2:
+#   - Function 0 (CDC-ACM): Virtual serial console (/dev/ttyGS0 -> Windows COMx)
+#   - Function 1 (Mass Storage): Removable SD card drive controlled by /usr/sbin/usb-sdcard
+# Falls back cleanly to legacy g_serial if ConfigFS is unavailable.
+
+# shellcheck source=/dev/null
+. /etc/init.d/lib-log
+
+GADGET_DIR="/sys/kernel/config/usb_gadget/wyze"
+
+setup_configfs_gadget() {
+	modprobe libcomposite 2>/dev/null || return 1
+	modprobe u_serial 2>/dev/null || true
+	modprobe usb_f_acm 2>/dev/null || return 1
+	modprobe usb_f_mass_storage 2>/dev/null || return 1
+
+	mkdir -p /sys/kernel/config
+	if ! grep -qs ' /sys/kernel/config ' /proc/mounts; then
+		mount -t configfs none /sys/kernel/config || return 1
+	fi
+	[ -d /sys/kernel/config/usb_gadget ] || return 1
+
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$udc" ] || return 1
+
+	if [ -f "$GADGET_DIR/UDC" ] && [ -n "$(cat "$GADGET_DIR/UDC" 2>/dev/null)" ]; then
+		return 0
+	fi
+
+	mkdir -p "$GADGET_DIR"
+	# Linux Foundation Multifunction Composite Gadget (IAD: Windows inbox usbccgp + usbser + USBSTOR)
+	echo 0x1d6b > "$GADGET_DIR/idVendor"
+	echo 0x0104 > "$GADGET_DIR/idProduct"
+	echo 0x0100 > "$GADGET_DIR/bcdDevice"
+	echo 0x0200 > "$GADGET_DIR/bcdUSB"
+	echo 0xEF > "$GADGET_DIR/bDeviceClass"
+	echo 0x02 > "$GADGET_DIR/bDeviceSubClass"
+	echo 0x01 > "$GADGET_DIR/bDeviceProtocol"
+
+	mkdir -p "$GADGET_DIR/strings/0x409"
+	echo "wyze-bulbcam-t41nq" > "$GADGET_DIR/strings/0x409/serialnumber"
+	echo "Thingino" > "$GADGET_DIR/strings/0x409/manufacturer"
+	echo "Wyze Bulb Cam USB" > "$GADGET_DIR/strings/0x409/product"
+
+	# Function 0: CDC-ACM serial console (/dev/ttyGS0)
+	mkdir -p "$GADGET_DIR/functions/acm.usb0"
+
+	# Function 1: Removable USB Mass Storage (initially empty LUN; managed by usb-sdcard)
+	mkdir -p "$GADGET_DIR/functions/mass_storage.usb0"
+	echo 0 > "$GADGET_DIR/functions/mass_storage.usb0/stall" 2>/dev/null || true
+	[ -d "$GADGET_DIR/functions/mass_storage.usb0/lun.0" ] || mkdir -p "$GADGET_DIR/functions/mass_storage.usb0/lun.0"
+	echo 1 > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/removable" 2>/dev/null || true
+	echo 0 > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/cdrom" 2>/dev/null || true
+	echo 0 > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/nofua" 2>/dev/null || true
+	echo 0 > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/ro" 2>/dev/null || true
+	printf '\n' > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/file" 2>/dev/null || true
+
+	mkdir -p "$GADGET_DIR/configs/c.1/strings/0x409"
+	echo "Console + SD Storage" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+	echo 100 > "$GADGET_DIR/configs/c.1/MaxPower"
+
+	[ -L "$GADGET_DIR/configs/c.1/acm.usb0" ] || ln -s "$GADGET_DIR/functions/acm.usb0" "$GADGET_DIR/configs/c.1/acm.usb0"
+	[ -L "$GADGET_DIR/configs/c.1/mass_storage.usb0" ] || ln -s "$GADGET_DIR/functions/mass_storage.usb0" "$GADGET_DIR/configs/c.1/mass_storage.usb0"
+
+	echo "$udc" > "$GADGET_DIR/UDC" || return 1
+	return 0
+}
+
+teardown_configfs_gadget() {
+	[ -d "$GADGET_DIR" ] || return 0
+	echo "" > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/file" 2>/dev/null || true
+	echo "" > "$GADGET_DIR/UDC" 2>/dev/null || true
+	rm -f "$GADGET_DIR/configs/c.1/acm.usb0" "$GADGET_DIR/configs/c.1/mass_storage.usb0" 2>/dev/null || true
+	rmdir "$GADGET_DIR/configs/c.1/strings/0x409" "$GADGET_DIR/configs/c.1" 2>/dev/null || true
+	rmdir "$GADGET_DIR/functions/mass_storage.usb0" "$GADGET_DIR/functions/acm.usb0" 2>/dev/null || true
+	rmdir "$GADGET_DIR/strings/0x409" "$GADGET_DIR" 2>/dev/null || true
+}
+
+start() {
+	log -c 15 "Starting USB composite gadget (COM console + SD storage)"
+	if setup_configfs_gadget; then
+		i=0
+		while [ ! -c /dev/ttyGS0 ] && [ "$i" -lt 20 ]; do
+			usleep 100000
+			i=$((i + 1))
+		done
+		log -c 240 -e "- USB composite ready (/dev/ttyGS0 + removable mass storage)"
+		return 0
+	fi
+
+	log -c 142 -e "- ConfigFS gadget unavailable, falling back to g_serial"
+	if ! grep -q '^g_serial ' /proc/modules 2>/dev/null; then
+		modprobe g_serial use_acm=1 iManufacturer="Thingino" iProduct="Wyze Bulb Cam Console" 2>/dev/null \
+			|| modprobe g_serial use_acm=1 2>/dev/null || true
+	fi
+}
+
+stop() {
+	teardown_configfs_gadget
+	rmmod g_serial 2>/dev/null || true
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart) stop; start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
+
+exit 0

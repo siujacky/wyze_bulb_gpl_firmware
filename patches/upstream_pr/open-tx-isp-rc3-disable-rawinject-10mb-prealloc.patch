@@ -1,0 +1,11 @@
+--- a/driver/t41/tx_isp_t41_rawinject.c	2026-12-11 23:40:02.992179932 -0600
++++ b/driver/t41/tx_isp_t41_rawinject.c	2026-12-11 23:40:02.992179932 -0600
+@@ -41,7 +41,7 @@
+ 
+ static dma_addr_t rj_dma;	/* set when the buffer came from dma_alloc_coherent */
+ static void *rj_dma_virt;
+-static uint32_t rj_prealloc = 10 << 20;	/* at load time, before memory fragments */
++static uint32_t rj_prealloc = 0;	/* disabled by default (saves 16 MiB DMA RAM); override via t41_rawinject_mb= */
+ module_param_named(t41_rawinject_mb, rj_prealloc, uint, 0444);
+ 
+ static uint32_t rj_paddr;

@@ -1,0 +1,10 @@
+config BR2_PACKAGE_THINGINO_APPLE_WEBUI
+	bool "thingino-apple-webui (Zero-CDN Apple HIG Web UI & OpenAPI REST API)"
+	depends on BR2_PACKAGE_THINGINO_WEBSERVER
+	select BR2_PACKAGE_THINGINO_CORE
+	select BR2_PACKAGE_THINGINO_JCT
+	help
+	  Replaces the default Thingino Bootstrap Web UI at / with a zero-CDN,
+	  Apple Human Interface Guidelines (Apple HIG) single-page web UI
+	  (index.html, setup.html, docs.html, openapi.json) and /api/* REST CGI
+	  router tailored for Wyze Bulb Cam (T41NQ) and UDCP v1 Fuss-Cam Cloud.

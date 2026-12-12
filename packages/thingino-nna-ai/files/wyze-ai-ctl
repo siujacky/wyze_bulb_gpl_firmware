@@ -1,0 +1,634 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# wyze-ai-ctl — Ingenic T41 NNA (Mars) AI object detection controller
+# Uses /dev/soc-nna cached 8 MB nmem + 384 KB ORAM + dual-core 512-bit MXUv3 SIMD.
+
+set -u
+
+ROOT="${CCTV_TEST_ROOT:-}"
+CONF="${ROOT}/etc/wyze-bulb-ai.conf"
+RUN_DIR="${ROOT}/run/wyze-ai"
+HW_JSON="${RUN_DIR}/hw.json"
+LAST_JSON="${RUN_DIR}/last.json"
+FRAME_JPG="${RUN_DIR}/frame.jpg"
+DAEMON_PID="${RUN_DIR}/daemon.pid"
+FEEDER_PID="${RUN_DIR}/feeder.pid"
+FLOOD_UNTIL="${RUN_DIR}/floodlight_until"
+LAST_EV_TS="${RUN_DIR}/last_event_ts"
+LAST_WH_TS="${RUN_DIR}/last_webhook_ts"
+LIVE_VIEWER_STAMP="${RUN_DIR}/live_viewer"
+CLIP_LOCK="${RUN_DIR}/clip.lock"
+EVENTS_FILE="${ROOT}/run/fusslink/events.jsonl"
+MARS_BIN="${CCTV_MARS_BIN:-/usr/bin/mars-detect}"
+BULB_BIN="${CCTV_BULBCTL_BIN:-/usr/sbin/wyze-bulb-ctl}"
+
+AI_ENABLED=1
+AI_THRESHOLD="0.45"
+AI_INTERVAL=3
+AI_FLOODLIGHT_ON_PERSON=0
+AI_FLOODLIGHT_HOLD=30
+AI_SAVE_SNAPSHOT=1
+AI_SAVE_CLIP=0
+AI_COOLDOWN_SEC=30
+AI_WEBHOOK_URL=""
+AI_MODEL=""
+
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+
+json_esc() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\r\n' '  '
+}
+
+valid_webhook_url() {
+    _u="$1"
+    [ -z "$_u" ] && return 0
+    case "$_u" in
+        http://*|https://*) ;;
+        *) return 1 ;;
+    esac
+    case "$_u" in
+        *[[:space:]]*|*\"*|*\'*|*\`*|*\;*|*\|*|*\(*|*\)*|*\<*|*\>*|*\\*) return 1 ;;
+    esac
+    [ "${#_u}" -le 256 ]
+}
+
+event_dir() {
+    _sd="${ROOT}/mnt/mmcblk0p1"
+    if [ -d "$_sd" ] && [ -w "$_sd" ] && { [ -n "$ROOT" ] || grep -q " /mnt/mmcblk0p1 " /proc/mounts 2>/dev/null; }; then
+        _d="${_sd}/ai-events"
+        mkdir -p "$_d" 2>/dev/null || true
+        if [ -w "$_d" ]; then
+            echo "$_d"
+            return 0
+        fi
+    fi
+    _d="${ROOT}/tmp/ai-events"
+    mkdir -p "$_d" 2>/dev/null || true
+    echo "$_d"
+}
+
+event_storage_kind() {
+    case "$1" in
+        */mnt/mmcblk0p1/*) echo "sd" ;;
+        *) echo "ram" ;;
+    esac
+}
+
+load_conf() {
+    if [ -r "$CONF" ]; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                AI_ENABLED) [ "$v" = "0" ] && AI_ENABLED=0 || AI_ENABLED=1 ;;
+                AI_THRESHOLD) [ -n "$v" ] && AI_THRESHOLD="$v" ;;
+                AI_INTERVAL) case "$v" in ''|*[!0-9]*) ;; *) AI_INTERVAL="$v" ;; esac ;;
+                AI_FLOODLIGHT_ON_PERSON) [ "$v" = "1" ] && AI_FLOODLIGHT_ON_PERSON=1 || AI_FLOODLIGHT_ON_PERSON=0 ;;
+                AI_FLOODLIGHT_HOLD) case "$v" in ''|*[!0-9]*) ;; *) AI_FLOODLIGHT_HOLD="$v" ;; esac ;;
+                AI_SAVE_SNAPSHOT) [ "$v" = "0" ] && AI_SAVE_SNAPSHOT=0 || AI_SAVE_SNAPSHOT=1 ;;
+                AI_SAVE_CLIP) [ "$v" = "1" ] && AI_SAVE_CLIP=1 || AI_SAVE_CLIP=0 ;;
+                AI_COOLDOWN_SEC) case "$v" in ''|*[!0-9]*) ;; *) AI_COOLDOWN_SEC="$v" ;; esac ;;
+                AI_WEBHOOK_URL) valid_webhook_url "$v" && AI_WEBHOOK_URL="$v" ;;
+                AI_MODEL) AI_MODEL="$v" ;;
+            esac
+        done < "$CONF"
+    fi
+    [ "$AI_INTERVAL" -lt 0 ] 2>/dev/null && AI_INTERVAL=0
+    [ "$AI_INTERVAL" -gt 60 ] 2>/dev/null && AI_INTERVAL=60
+    [ "$AI_FLOODLIGHT_HOLD" -lt 5 ] 2>/dev/null && AI_FLOODLIGHT_HOLD=5
+    [ "$AI_FLOODLIGHT_HOLD" -gt 600 ] 2>/dev/null && AI_FLOODLIGHT_HOLD=600
+    [ "$AI_COOLDOWN_SEC" -lt 5 ] 2>/dev/null && AI_COOLDOWN_SEC=5
+    [ "$AI_COOLDOWN_SEC" -gt 600 ] 2>/dev/null && AI_COOLDOWN_SEC=600
+}
+
+save_conf() {
+    mkdir -p "$(dirname "$CONF")" 2>/dev/null || true
+    cat > "${CONF}.tmp" <<EOF
+AI_ENABLED=${AI_ENABLED}
+AI_THRESHOLD=${AI_THRESHOLD}
+AI_INTERVAL=${AI_INTERVAL}
+AI_FLOODLIGHT_ON_PERSON=${AI_FLOODLIGHT_ON_PERSON}
+AI_FLOODLIGHT_HOLD=${AI_FLOODLIGHT_HOLD}
+AI_SAVE_SNAPSHOT=${AI_SAVE_SNAPSHOT}
+AI_SAVE_CLIP=${AI_SAVE_CLIP}
+AI_COOLDOWN_SEC=${AI_COOLDOWN_SEC}
+AI_WEBHOOK_URL=${AI_WEBHOOK_URL}
+AI_MODEL=${AI_MODEL}
+EOF
+    mv "${CONF}.tmp" "$CONF"
+}
+
+find_model() {
+    if [ -n "$AI_MODEL" ] && [ -r "$AI_MODEL" ]; then
+        echo "$AI_MODEL"; return 0
+    fi
+    for p in \
+        "${ROOT}/etc/models/tinydet.mars" \
+        "${ROOT}/mnt/mmcblk0p1/models/tinydet.mars" \
+        "${ROOT}/mnt/mmcblk0p1/tinydet.mars" \
+        "${ROOT}/usr/share/models/tinydet.mars"; do
+        if [ -r "$p" ]; then
+            echo "$p"; return 0
+        fi
+    done
+    return 1
+}
+
+pid_alive() {
+    [ -r "$1" ] || return 1
+    _p="$(cat "$1" 2>/dev/null)"
+    [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null
+}
+
+get_hw_info() {
+    if [ -s "$HW_JSON" ]; then
+        cat "$HW_JSON"
+        return 0
+    fi
+    if [ -x "$MARS_BIN" ] && [ -c /dev/soc-nna ]; then
+        _out="$("$MARS_BIN" --info 2>/dev/null || true)"
+        if [ -n "$_out" ]; then
+            printf '%s\n' "$_out" > "${HW_JSON}.tmp" && mv "${HW_JSON}.tmp" "$HW_JSON"
+            printf '%s\n' "$_out"
+            return 0
+        fi
+    fi
+    echo '{"nna_ready":false,"version":"none","oram_kb":0,"nmem_mb":0,"runtime":"unavailable"}'
+}
+
+grab_frame() {
+    _tmp="${FRAME_JPG}.tmp"
+    rm -f "$_tmp" 2>/dev/null || true
+    # Fast path: capture 640x360 VPU1 hardware JPEG directly via prudyntctl IPC
+    # (avoids curl -> uhttpd -> api.cgi fork overhead while fMP4 streams are active)
+    if [ -z "$ROOT" ] && command -v prudyntctl >/dev/null 2>&1; then
+        if prudyntctl snapshot -c 1 -q 65 > "$_tmp" 2>/dev/null && [ -s "$_tmp" ]; then
+            _soi="$(hexdump -n 2 -v -e '1/1 "%02x"' "$_tmp" 2>/dev/null | tr -d ' \r\n')"
+            if [ "$_soi" = "ffd8" ]; then
+                mv "$_tmp" "$FRAME_JPG"
+                return 0
+            fi
+        fi
+        rm -f "$_tmp" 2>/dev/null || true
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        curl -sS -m 3 -o "$_tmp" 'http://127.0.0.1/api/snapshot.jpg?stream=sd' 2>/dev/null || \
+        curl -sS -m 3 -o "$_tmp" 'http://127.0.0.1:8080/image.jpg' 2>/dev/null || true
+    fi
+    if [ -s "$_tmp" ]; then
+        mv "$_tmp" "$FRAME_JPG"
+        return 0
+    fi
+    rm -f "$_tmp" 2>/dev/null || true
+    return 1
+}
+
+live_viewer_active() {
+    [ "$AI_INTERVAL" -eq 0 ] 2>/dev/null && return 0
+    [ -r "$LIVE_VIEWER_STAMP" ] || return 1
+    _now_lv="$(date +%s 2>/dev/null || echo 0)"
+    _mt_lv=0
+    IFS= read -r _mt_lv < "$LIVE_VIEWER_STAMP" 2>/dev/null || _mt_lv=0
+    case "$_mt_lv" in ''|*[!0-9]*) _mt_lv=0 ;; esac
+    [ "$_now_lv" -gt 0 ] && [ "$_mt_lv" -gt 0 ] && [ $((_now_lv - _mt_lv)) -le 6 ]
+}
+
+read_last_seq() {
+    sed -n 's/.*"seq":\([0-9]*\).*/\1/p' "$LAST_JSON" 2>/dev/null || echo 0
+}
+
+wait_for_seq_advance() {
+    _old_seq="${1:-0}"
+    _i=0
+    while [ "$_i" -lt 45 ]; do
+        _new_seq="$(read_last_seq)"
+        if [ -n "$_new_seq" ] && [ "$_new_seq" != "$_old_seq" ]; then
+            return 0
+        fi
+        usleep 40000 2>/dev/null || sleep 1
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+prune_events() {
+    _dir="$1"
+    _max="$2"
+    _cnt="$(ls -1 "$_dir"/*.json 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "${_cnt:-0}" -gt "$_max" ] 2>/dev/null; then
+        _drop=$((_cnt - _max))
+        ls -1 "$_dir"/*.json 2>/dev/null | head -n "$_drop" | while IFS= read -r _jf; do
+            _base="${_jf%.json}"
+            rm -f "$_jf" "${_base}.jpg" 2>/dev/null || true
+        done
+    fi
+}
+
+trigger_sd_clip() {
+    _ev_id="$1"
+    _fifo="/run/prudynt/mp4ctl"
+    [ -z "$ROOT" ] && [ -p "$_fifo" ] || return 0
+    _dir="$(event_dir)"
+    [ "$(event_storage_kind "$_dir")" = "sd" ] || return 0
+    [ -f "$CLIP_LOCK" ] && return 0
+    touch "$CLIP_LOCK"
+    (
+        _clip="${_dir}/${_ev_id}.mp4"
+        printf 'start %s\n' "$_clip" > "$_fifo" 2>/dev/null || true
+        sleep 10
+        printf 'stop\n' > "$_fifo" 2>/dev/null || true
+        rm -f "$CLIP_LOCK"
+    ) >/dev/null 2>&1 &
+}
+
+fire_webhook_async() {
+    _url="$1"
+    _payload="$2"
+    [ -n "$_url" ] && valid_webhook_url "$_url" || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    (
+        curl -sS --max-time 4 -X POST \
+            -H 'Content-Type: application/json' \
+            -H 'User-Agent: wyze-bulbcam-thingino/1.0' \
+            -d "$_payload" "$_url" >/dev/null 2>&1 || true
+    ) &
+}
+
+handle_post_detect() {
+    [ -s "$LAST_JSON" ] || return 0
+    _raw="$(cat "$LAST_JSON" 2>/dev/null || true)"
+    _cnt="$(printf '%s' "$_raw" | sed -n 's/.*"count":\([0-9]*\).*/\1/p')"
+    [ -z "$_cnt" ] && _cnt=0
+    _now="$(date +%s 2>/dev/null || echo 0)"
+
+    if [ "$_cnt" -gt 0 ]; then
+        _has_person=0
+        case "$_raw" in *'"class":"person"'*) _has_person=1 ;; esac
+        _top_cls="$(printf '%s' "$_raw" | sed -n 's/.*"class":"\([^"]*\)".*/\1/p')"
+        _top_conf="$(printf '%s' "$_raw" | sed -n 's/.*"conf":\([0-9.]*\).*/\1/p')"
+        _inf_ms="$(printf '%s' "$_raw" | sed -n 's/.*"inference_ms":\([0-9.]*\).*/\1/p')"
+        [ -z "$_top_cls" ] && _top_cls="object"
+        [ -z "$_top_conf" ] && _top_conf="0"
+        [ -z "$_inf_ms" ] && _inf_ms="0"
+        _iso="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '')"
+        _ev="motion"
+        [ "$_has_person" -eq 1 ] && _ev="person"
+        _ev_id="ai-${_now}"
+
+        # Rate-limit event log + snapshot + clip + webhook by AI_COOLDOWN_SEC
+        _prev_ev=0
+        [ -r "$LAST_EV_TS" ] && _prev_ev="$(cat "$LAST_EV_TS" 2>/dev/null || echo 0)"
+        if [ $((_now - _prev_ev)) -ge "$AI_COOLDOWN_SEC" ]; then
+            printf '%s\n' "$_now" > "$LAST_EV_TS"
+            mkdir -p "$(dirname "$EVENTS_FILE")" 2>/dev/null || true
+            printf '{"id":"%s","ts":%s,"iso":"%s","event":"%s","detail":"T41 NNA %s (conf %s, count %s)"}\n' \
+                "$_ev_id" "$_now" "$_iso" "$_ev" "$_top_cls" "$_top_conf" "$_cnt" >> "$EVENTS_FILE"
+
+            _has_snap="false"
+            _clip_name=""
+            if [ "$AI_SAVE_SNAPSHOT" -eq 1 ] && [ -s "$FRAME_JPG" ]; then
+                _edir="$(event_dir)"
+                _skind="$(event_storage_kind "$_edir")"
+                cp "$FRAME_JPG" "${_edir}/${_ev_id}.jpg" 2>/dev/null && _has_snap="true"
+                if [ "$AI_SAVE_CLIP" -eq 1 ] && [ "$_skind" = "sd" ]; then
+                    trigger_sd_clip "$_ev_id"
+                    _clip_name="${_ev_id}.mp4"
+                fi
+                printf '{"id":"%s","ts":%s,"iso":"%s","event":"%s","class":"%s","conf":%s,"count":%s,"inference_ms":%s,"has_snapshot":%s,"clip":"%s"}\n' \
+                    "$_ev_id" "$_now" "$_iso" "$_ev" "$_top_cls" "$_top_conf" "$_cnt" "$_inf_ms" "$_has_snap" "$_clip_name" \
+                    > "${_edir}/${_ev_id}.json" 2>/dev/null || true
+                if [ "$_skind" = "sd" ]; then
+                    prune_events "$_edir" 200
+                else
+                    prune_events "$_edir" 20
+                fi
+            fi
+
+            if [ -n "$AI_WEBHOOK_URL" ]; then
+                _hn="$(hostname 2>/dev/null || echo wyze-bulbcam)"
+                _wh_payload="$(printf '{"id":"%s","ts":%s,"iso":"%s","device":"%s","event":"%s","class":"%s","conf":%s,"count":%s,"inference_ms":%s,"snapshot_url":"/api/ai/event.jpg?id=%s"}' \
+                    "$_ev_id" "$_now" "$_iso" "$(json_esc "$_hn")" "$_ev" "$_top_cls" "$_top_conf" "$_cnt" "$_inf_ms" "$_ev_id")"
+                fire_webhook_async "$AI_WEBHOOK_URL" "$_wh_payload"
+            fi
+        fi
+
+        if [ "$AI_FLOODLIGHT_ON_PERSON" -eq 1 ] && [ "$_has_person" -eq 1 ] && [ -x "$BULB_BIN" ]; then
+            "$BULB_BIN" floodlight on >/dev/null 2>&1 || true
+            printf '%s\n' $((_now + AI_FLOODLIGHT_HOLD)) > "$FLOOD_UNTIL"
+        fi
+    fi
+
+    if [ -r "$FLOOD_UNTIL" ]; then
+        _until="$(cat "$FLOOD_UNTIL" 2>/dev/null || echo 0)"
+        if [ "$_until" -gt 0 ] && [ "$_now" -ge "$_until" ]; then
+            rm -f "$FLOOD_UNTIL"
+            [ -x "$BULB_BIN" ] && "$BULB_BIN" floodlight off >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+cmd_start() {
+    load_conf
+    if [ "$AI_ENABLED" -eq 0 ]; then
+        return 0
+    fi
+    _model="$(find_model || true)"
+    if [ -z "$_model" ]; then
+        echo "wyze-ai-ctl: no .mars model installed in /etc/models/tinydet.mars" >&2
+        return 1
+    fi
+    if [ ! -x "$MARS_BIN" ] || [ ! -c /dev/soc-nna ]; then
+        echo "wyze-ai-ctl: T41 NNA runtime/device unavailable" >&2
+        return 1
+    fi
+    get_hw_info >/dev/null 2>&1 || true
+
+    if ! pid_alive "$DAEMON_PID"; then
+        nice -n 10 "$MARS_BIN" -q -d -t "$AI_THRESHOLD" -p 40 -j "$LAST_JSON" "$_model" "$FRAME_JPG" >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$DAEMON_PID"
+    fi
+    if ! pid_alive "$FEEDER_PID"; then
+        "$0" _feeder >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$FEEDER_PID"
+    fi
+    return 0
+}
+
+cmd_stop() {
+    if pid_alive "$FEEDER_PID"; then
+        kill "$(cat "$FEEDER_PID")" 2>/dev/null || true
+    fi
+    rm -f "$FEEDER_PID"
+    if pid_alive "$DAEMON_PID"; then
+        kill "$(cat "$DAEMON_PID")" 2>/dev/null || true
+        sleep 1
+        pid_alive "$DAEMON_PID" && kill -9 "$(cat "$DAEMON_PID")" 2>/dev/null || true
+    fi
+    rm -f "$DAEMON_PID"
+    if [ -r "$FLOOD_UNTIL" ]; then
+        rm -f "$FLOOD_UNTIL"
+        [ -x "$BULB_BIN" ] && "$BULB_BIN" floodlight off >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+cmd_feeder() {
+    load_conf
+    sleep 2
+    while :; do
+        load_conf
+        [ "$AI_ENABLED" -eq 1 ] || break
+        _model="$(find_model || true)"
+        [ -n "$_model" ] || { sleep 10; continue; }
+        if ! pid_alive "$DAEMON_PID"; then
+            nice -n 10 "$MARS_BIN" -q -d -t "$AI_THRESHOLD" -p 40 -j "$LAST_JSON" "$_model" "$FRAME_JPG" >/dev/null 2>&1 &
+            printf '%s\n' "$!" > "$DAEMON_PID"
+            sleep 1
+        fi
+        _prev_seq="$(read_last_seq)"
+        if grab_frame; then
+            wait_for_seq_advance "$_prev_seq" || true
+            # Fast-path skip post-detect shell work on empty frames unless floodlight hold is active
+            if [ -r "$FLOOD_UNTIL" ] || ! grep -q '"count":0,' "$LAST_JSON" 2>/dev/null; then
+                handle_post_detect
+            fi
+        fi
+        if live_viewer_active; then
+            # Adaptive ~3 FPS real-time boost while Web UI Live View is open (or AI_INTERVAL=0)
+            usleep 120000 2>/dev/null || true
+        else
+            _w=0
+            while [ "$_w" -lt "$AI_INTERVAL" ]; do
+                sleep 1
+                live_viewer_active && break
+                _w=$((_w + 1))
+            done
+        fi
+    done
+}
+
+cmd_detect() {
+    load_conf
+    _model="$(find_model || true)"
+    if [ -z "$_model" ]; then
+        echo '{"ok":false,"error":"No AI model installed (/etc/models/tinydet.mars)"}'
+        return 1
+    fi
+    if [ ! -x "$MARS_BIN" ] || [ ! -c /dev/soc-nna ]; then
+        echo '{"ok":false,"error":"T41 NNA device unavailable"}'
+        return 1
+    fi
+    _old_seq="$(read_last_seq)"
+    if ! grab_frame; then
+        echo '{"ok":false,"error":"Failed to capture snapshot frame"}'
+        return 1
+    fi
+
+    if pid_alive "$DAEMON_PID"; then
+        wait_for_seq_advance "$_old_seq" || true
+    else
+        nice -n 10 "$MARS_BIN" -q -t "$AI_THRESHOLD" -j "$LAST_JSON" "$_model" "$FRAME_JPG" >/dev/null 2>&1 || {
+            echo '{"ok":false,"error":"NNA inference failed"}'
+            return 1
+        }
+    fi
+
+    handle_post_detect
+    if [ -s "$LAST_JSON" ]; then
+        cat "$LAST_JSON"
+    else
+        echo '{"ts":0,"ts_ms":0,"inference_ms":0,"preprocess_ms":0,"count":0,"detections":[]}'
+    fi
+}
+
+cmd_events() {
+    _edir="$(event_dir)"
+    _skind="$(event_storage_kind "$_edir")"
+    _list=""
+    _sep=""
+    for _jf in $(ls -1r "$_edir"/*.json 2>/dev/null | head -n 20); do
+        [ -s "$_jf" ] || continue
+        _line="$(tr -d '\r\n' < "$_jf" 2>/dev/null || true)"
+        [ -n "$_line" ] || continue
+        _list="${_list}${_sep}${_line}"
+        _sep=","
+    done
+    printf '{"ok":true,"storage":"%s","dir":"%s","events":[%s]}\n' "$_skind" "$(json_esc "$_edir")" "$_list"
+}
+
+cmd_event_jpg() {
+    _id="${1:-}"
+    case "$_id" in
+        ''|*[!0-9A-Za-z_-]*) return 1 ;;
+    esac
+    _edir="$(event_dir)"
+    _p="${_edir}/${_id}.jpg"
+    if [ -s "$_p" ]; then
+        printf '%s\n' "$_p"
+        return 0
+    fi
+    return 1
+}
+
+cmd_clear_events() {
+    _edir="$(event_dir)"
+    rm -f "$_edir"/*.jpg "$_edir"/*.json 2>/dev/null || true
+    echo '{"ok":true,"cleared":true}'
+}
+
+cmd_test_webhook() {
+    load_conf
+    if [ -z "$AI_WEBHOOK_URL" ]; then
+        echo '{"ok":false,"error":"webhook_url_not_configured"}'
+        return 1
+    fi
+    if ! valid_webhook_url "$AI_WEBHOOK_URL"; then
+        echo '{"ok":false,"error":"invalid_webhook_url"}'
+        return 1
+    fi
+    _now="$(date +%s 2>/dev/null || echo 0)"
+    _iso="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '')"
+    _hn="$(hostname 2>/dev/null || echo wyze-bulbcam)"
+    _payload="$(printf '{"id":"ai-test-%s","ts":%s,"iso":"%s","device":"%s","event":"test","class":"person","conf":0.99,"count":1,"detail":"Wyze Bulb Cam T41 NNA webhook test"}' \
+        "$_now" "$_now" "$_iso" "$(json_esc "$_hn")")"
+    if [ -n "$ROOT" ]; then
+        printf '{"ok":true,"http_code":200,"simulated":true,"url":"%s"}\n' "$(json_esc "$AI_WEBHOOK_URL")"
+        return 0
+    fi
+    _code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -X POST \
+        -H 'Content-Type: application/json' \
+        -H 'User-Agent: wyze-bulbcam-thingino/1.0' \
+        -d "$_payload" "$AI_WEBHOOK_URL" 2>/dev/null || echo 000)"
+    case "$_code" in
+        2*) printf '{"ok":true,"http_code":%s,"url":"%s"}\n' "$_code" "$(json_esc "$AI_WEBHOOK_URL")" ; return 0 ;;
+        *)  printf '{"ok":false,"http_code":%s,"error":"webhook_http_error","url":"%s"}\n' "${_code:-0}" "$(json_esc "$AI_WEBHOOK_URL")" ; return 1 ;;
+    esac
+}
+
+cmd_status() {
+    load_conf
+    _hw="$(get_hw_info)"
+    _nna_ready="$(printf '%s' "$_hw" | sed -n 's/.*"nna_ready":\([a-z]*\).*/\1/p')"
+    _ver="$(printf '%s' "$_hw" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+    _oram="$(printf '%s' "$_hw" | sed -n 's/.*"oram_kb":\([0-9]*\).*/\1/p')"
+    _nmem="$(printf '%s' "$_hw" | sed -n 's/.*"nmem_mb":\([0-9]*\).*/\1/p')"
+    _rt="$(printf '%s' "$_hw" | sed -n 's/.*"runtime":"\([^"]*\)".*/\1/p')"
+    [ -z "$_nna_ready" ] && _nna_ready="false"
+    [ -z "$_ver" ] && _ver="none"
+    [ -z "$_oram" ] && _oram=0
+    [ -z "$_nmem" ] && _nmem=0
+    [ -z "$_rt" ] && _rt="mars"
+
+    _model="$(find_model || true)"
+    _m_inst="false"
+    _m_name=""
+    _m_kb=0
+    if [ -n "$_model" ]; then
+        _m_inst="true"
+        _m_name="$(basename "$_model")"
+        _m_bytes="$(wc -c < "$_model" 2>/dev/null || echo 0)"
+        _m_kb=$((_m_bytes / 1024))
+    fi
+
+    _running="false"
+    pid_alive "$DAEMON_PID" && _running="true"
+
+    _en="false"; [ "$AI_ENABLED" -eq 1 ] && _en="true"
+    _fl="false"; [ "$AI_FLOODLIGHT_ON_PERSON" -eq 1 ] && _fl="true"
+    _ss="false"; [ "$AI_SAVE_SNAPSHOT" -eq 1 ] && _ss="true"
+    _sc="false"; [ "$AI_SAVE_CLIP" -eq 1 ] && _sc="true"
+    _edir="$(event_dir)"
+    _skind="$(event_storage_kind "$_edir")"
+    _ev_cnt="$(ls -1 "$_edir"/*.json 2>/dev/null | wc -l | tr -d ' ')"
+    [ -z "$_ev_cnt" ] && _ev_cnt=0
+
+    _lvb="false"; live_viewer_active && _lvb="true"
+    _last='{"seq":0,"ts":0,"ts_ms":0,"inference_ms":0,"preprocess_ms":0,"count":0,"detections":[]}'
+    [ -s "$LAST_JSON" ] && _last="$(tr -d '\r\n' < "$LAST_JSON" 2>/dev/null || printf '%s' "$_last")"
+
+    printf '{"nna_ready":%s,"nna_version":"%s","oram_kb":%s,"nmem_mb":%s,"runtime":"%s","model_installed":%s,"model_name":"%s","model_path":"%s","model_size_kb":%s,"enabled":%s,"running":%s,"live_boost":%s,"threshold":%s,"interval_sec":%s,"floodlight_on_person":%s,"floodlight_hold_sec":%s,"save_snapshot":%s,"save_clip":%s,"cooldown_sec":%s,"webhook_url":"%s","event_storage":"%s","event_count":%s,"classes":["person","vehicle","cat","dog"],"last":%s}\n' \
+        "$_nna_ready" "$_ver" "$_oram" "$_nmem" "$_rt" \
+        "$_m_inst" "$_m_name" "$(json_esc "$_model")" "$_m_kb" \
+        "$_en" "$_running" "$_lvb" "$AI_THRESHOLD" "$AI_INTERVAL" "$_fl" "$AI_FLOODLIGHT_HOLD" \
+        "$_ss" "$_sc" "$AI_COOLDOWN_SEC" "$(json_esc "$AI_WEBHOOK_URL")" "$_skind" "$_ev_cnt" "$_last"
+}
+
+cmd_config() {
+    load_conf
+    _need_restart=0
+    while [ "$#" -ge 2 ]; do
+        _k="$1"; _v="$2"; shift 2
+        case "$_k" in
+            enabled)
+                case "$_v" in
+                    1|true|on|yes) AI_ENABLED=1 ;;
+                    0|false|off|no) AI_ENABLED=0 ;;
+                esac
+                _need_restart=1
+                ;;
+            threshold)
+                case "$_v" in
+                    0.[0-9]*|1|1.0*) AI_THRESHOLD="$_v"; _need_restart=1 ;;
+                esac
+                ;;
+            interval_sec)
+                case "$_v" in ''|*[!0-9]*) ;; *) AI_INTERVAL="$_v" ;; esac
+                ;;
+            floodlight_on_person)
+                case "$_v" in
+                    1|true|on|yes) AI_FLOODLIGHT_ON_PERSON=1 ;;
+                    0|false|off|no) AI_FLOODLIGHT_ON_PERSON=0 ;;
+                esac
+                ;;
+            floodlight_hold_sec)
+                case "$_v" in ''|*[!0-9]*) ;; *) AI_FLOODLIGHT_HOLD="$_v" ;; esac
+                ;;
+            save_snapshot)
+                case "$_v" in
+                    1|true|on|yes) AI_SAVE_SNAPSHOT=1 ;;
+                    0|false|off|no) AI_SAVE_SNAPSHOT=0 ;;
+                esac
+                ;;
+            save_clip)
+                case "$_v" in
+                    1|true|on|yes) AI_SAVE_CLIP=1 ;;
+                    0|false|off|no) AI_SAVE_CLIP=0 ;;
+                esac
+                ;;
+            cooldown_sec)
+                case "$_v" in ''|*[!0-9]*) ;; *) AI_COOLDOWN_SEC="$_v" ;; esac
+                ;;
+            webhook_url)
+                if [ -z "$_v" ] || valid_webhook_url "$_v"; then
+                    AI_WEBHOOK_URL="$_v"
+                else
+                    echo '{"ok":false,"error":"invalid_webhook_url"}'
+                    return 1
+                fi
+                ;;
+        esac
+    done
+    save_conf
+    if [ "$_need_restart" -eq 1 ]; then
+        cmd_stop
+        [ "$AI_ENABLED" -eq 1 ] && cmd_start || true
+    fi
+    cmd_status
+}
+
+case "${1:-status}" in
+    hw-info)      get_hw_info ;;
+    status)       cmd_status ;;
+    start)        cmd_start ;;
+    stop)         cmd_stop ;;
+    restart)      cmd_stop; cmd_start ;;
+    detect)       cmd_detect ;;
+    events)       cmd_events ;;
+    event-jpg)    shift; cmd_event_jpg "${1:-}" ;;
+    clear-events) cmd_clear_events ;;
+    test-webhook) cmd_test_webhook ;;
+    config)       shift; cmd_config "$@" ;;
+    _feeder)      cmd_feeder ;;
+    *)
+        echo "Usage: wyze-ai-ctl {status|hw-info|start|stop|restart|detect|events|event-jpg <id>|clear-events|test-webhook|config key val ...}" >&2
+        exit 1
+        ;;
+esac

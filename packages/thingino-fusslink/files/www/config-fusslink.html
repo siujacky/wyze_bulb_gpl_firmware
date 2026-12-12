@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>thingino · Fuss-Cam Cloud</title>
+  <script src="/a/theme-init.js"></script>
+  <link rel="icon" type="image/svg+xml" href="/a/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css"
+    integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="/a/main.css">
+  <style>
+    .fc-otp {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 2rem;
+      font-weight: 700;
+      letter-spacing: 0.22em;
+    }
+    .fc-qr {
+      width: 168px;
+      height: 168px;
+      background: #fff;
+      padding: 8px;
+      border-radius: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .fc-qr svg { width: 100%; height: 100%; }
+  </style>
+</head>
+
+<body id="page-config-fusslink">
+<nav data-app-nav></nav>
+
+<main class="pb-4">
+  <div class="container" style="min-height:80vh">
+    <div data-app-controls></div>
+
+    <section>
+      <div class="card mb-3">
+        <div class="card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+          <div>
+            <h2 class="card-title mb-0">Fuss-Cam Cloud Proxy &amp; Remote PTZ</h2>
+            <small class="text-body-secondary">Zero-reencode H.264 fMP4 relay + native Thingino motors PTZ over TLS to fuss-cam.us (0 B/s on standby)</small>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            <span id="fc_badge" class="badge text-bg-secondary">Loading…</span>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="fc_reload" title="Refresh status">
+              <i class="bi bi-arrow-clockwise"></i> Refresh
+            </button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div id="fc_codec_warn" class="alert alert-warning d-none mb-3" role="alert">
+            <i class="bi bi-exclamation-triangle-fill me-1"></i>
+            <span id="fc_codec_warn_text">Selected stream is configured as H.265. Browser playback on fuss-cam.us requires H.264 — switch the stream codec to H264 under Streamer settings or select the H.264 stream.</span>
+          </div>
+
+          <div id="fc_err_box" class="alert alert-danger d-none mb-3" role="alert"></div>
+
+          <div class="row g-4">
+            <div class="col-lg-6">
+              <form id="fcForm" novalidate>
+                <p class="form-switch mb-3">
+                  <input type="checkbox" id="fc_enabled" class="form-check-input" role="switch">
+                  <label for="fc_enabled" class="form-check-label fw-semibold">Enable Fuss-Cam Cloud Link</label>
+                  <span class="d-block small text-body-secondary">Disabled by default to keep the camera 100% LAN-only until you opt in.</span>
+                </p>
+
+                <div class="mb-3">
+                  <label for="fc_label" class="form-label">Camera Name</label>
+                  <input type="text" id="fc_label" class="form-control" maxlength="44" placeholder="e.g. Cinnado D1 Living Room">
+                </div>
+
+                <div class="mb-3">
+                  <label for="fc_stream" class="form-label">Relay Video Stream</label>
+                  <select id="fc_stream" class="form-select">
+                    <option value="sd">Sub Stream (ch1 — Recommended, low bandwidth)</option>
+                    <option value="hd">Main Stream (ch0 — Full HD)</option>
+                  </select>
+                </div>
+
+                <div class="mb-3">
+                  <label class="form-label">Cloud Endpoint</label>
+                  <input type="text" id="fc_server" class="form-control" value="https://fuss-cam.us" readonly>
+                  <div class="form-text">Pinned to https://fuss-cam.us with verified X.509 Root CA.</div>
+                </div>
+
+                <div class="d-flex flex-wrap gap-2">
+                  <button type="submit" id="fc_save" class="btn btn-primary">
+                    <i class="bi bi-check2-circle me-1"></i> Save Settings
+                  </button>
+                  <button type="button" id="fc_pair" class="btn btn-success">
+                    <i class="bi bi-qr-code me-1"></i> Pair / Re-Pair Camera
+                  </button>
+                  <button type="button" id="fc_unpair" class="btn btn-outline-danger d-none">
+                    <i class="bi bi-x-circle me-1"></i> Unpair
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div class="col-lg-6">
+              <div class="border rounded-3 p-3 mb-3 bg-body-tertiary">
+                <h6 class="text-uppercase text-body-secondary small fw-semibold mb-2">Live Telemetry</h6>
+                <dl class="row mb-0 small">
+                  <dt class="col-5 text-body-secondary">State</dt>
+                  <dd class="col-7 mb-1" id="fc_state">—</dd>
+                  <dt class="col-5 text-body-secondary">Camera ID</dt>
+                  <dd class="col-7 mb-1 font-monospace" id="fc_cam_id">Not paired</dd>
+                  <dt class="col-5 text-body-secondary">Active Viewers</dt>
+                  <dd class="col-7 mb-1" id="fc_viewers">0</dd>
+                  <dt class="col-5 text-body-secondary">Remote PTZ</dt>
+                  <dd class="col-7 mb-1" id="fc_ptz">Detecting…</dd>
+                  <dt class="col-5 text-body-secondary">Streamed</dt>
+                  <dd class="col-7 mb-0 font-monospace" id="fc_stats">0 frames · 0 KB</dd>
+                </dl>
+              </div>
+
+              <div id="fc_pair_card" class="border rounded-3 p-3 d-none bg-body-tertiary">
+                <div class="d-flex align-items-center justify-content-between mb-2">
+                  <h6 class="text-uppercase text-body-secondary small fw-semibold mb-0">5-Minute Pairing Code</h6>
+                  <span id="fc_pair_exp" class="badge text-bg-info">Active</span>
+                </div>
+                <div class="d-flex flex-wrap align-items-center gap-3">
+                  <div id="fc_qr" class="fc-qr"></div>
+                  <div class="flex-grow-1">
+                    <div id="fc_pair_code" class="fc-otp mb-2">------</div>
+                    <p class="small text-body-secondary mb-2">Scan the QR code or click below to claim this camera into your fuss-cam.us account.</p>
+                    <div class="d-flex flex-wrap gap-2">
+                      <a id="fc_claim_link" href="https://fuss-cam.us" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+                        <i class="bi bi-box-arrow-up-right me-1"></i> Open fuss-cam.us
+                      </a>
+                      <button type="button" id="fc_copy_url" class="btn btn-outline-secondary btn-sm">
+                        <i class="bi bi-clipboard me-1"></i> Copy Link
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer data-app-footer></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"
+  integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous"></script>
+<script src="/a/main.js"></script>
+<script src="/a/runtime-config.js"></script>
+<script src="/a/control-bar.js"></script>
+<script src="/a/navigation.js"></script>
+<script src="/a/footer.js"></script>
+<script src="/a/config-fusslink.js"></script>
+</body>
+</html>

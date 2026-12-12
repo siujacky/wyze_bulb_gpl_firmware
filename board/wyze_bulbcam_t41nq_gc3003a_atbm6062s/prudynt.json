@@ -1,0 +1,43 @@
+{
+  "sensor": {
+    "gpio_reset": 18,
+    "i2c_bus": 0,
+    "i2c_address": 55,
+    "mclk": 1
+  },
+  "image": {
+    "hflip": false,
+    "vflip": false,
+    "running_mode": 0
+  },
+  "stream0": {
+    "format": "H264",
+    "width": 1920,
+    "height": 1080,
+    "fps": 15,
+    "gop": 15,
+    "max_gop": 15,
+    "bitrate": 2560,
+    "buffers": 1
+  },
+  "stream1": {
+    "format": "H264",
+    "width": 640,
+    "height": 360,
+    "fps": 15,
+    "gop": 15,
+    "max_gop": 15,
+    "bitrate": 640,
+    "buffers": 2
+  },
+  "stream2": {
+    "enabled": true,
+    "jpeg_channel": 0,
+    "jpeg_quality": 80
+  },
+  "stream3": {
+    "enabled": true,
+    "jpeg_channel": 1,
+    "jpeg_quality": 75
+  }
+}

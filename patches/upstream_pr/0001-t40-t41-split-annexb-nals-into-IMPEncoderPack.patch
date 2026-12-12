@@ -1,0 +1,148 @@
+From: Wyze Bulb Cam Thingino Maintainer <wyze-bulbcam-gpl@local>
+Date: Sat, 12 Dec 2026 06:00:00 +0000
+Subject: [PATCH] t40/t41: split Annex-B access units into per-NAL IMPEncoderPack entries
+
+On PLATFORM_T41 and PLATFORM_T40, IMP_Encoder_GetStream() currently emits a
+single pack (stream->packCount = 1) containing the entire Annex-B access unit
+([SPS][PPS][IDR]). Stock Ingenic T40/T41 libimp.so (and OpenIMP on T31/T23/T30)
+split each Annex-B NAL unit into its own IMPEncoderPack entry.
+
+Standard IMP consumers such as prudynt-t (VideoWorker.cpp) inspect one NAL per
+pack; receiving a monolithic [SPS][PPS][IDR] pack causes the entire keyframe to
+be stored as latest_sps while have_pps remains false forever, breaking fMP4 and
+RTSP playback (HTTP 503 codec config unavailable).
+
+Add p2_fill_t4x_packs() to split 4-byte Annex-B start codes into per-NAL
+IMPEncoderPack entries (for both H.264/AVC and H.265/HEVC, keeping 1-pack
+fallback for JPEG) while preserving raw->timestamp verbatim and marking
+frameEnd=true on the last pack.
+
+Tested live on Wyze Bulb Cam (Ingenic T41NQ + GC3003A + prudynt-t):
+- ch0 (1920x1080) & ch1 (640x360) fMP4 and RTSP stream continuously (0 stalls)
+- Valid avcC (SPS + PPS) and strictly monotonic PTS across all fragments
+---
+--- a/src/t40/openimp_p2_encoder.c	2026-12-12 00:03:47.413612715 -0600
++++ b/src/t40/openimp_p2_encoder.c	2026-12-12 00:03:47.417612715 -0600
+@@ -636,6 +636,88 @@
+ }
+ #endif
+ 
++#if defined(PLATFORM_T41) || defined(PLATFORM_T40)
++static uint32_t p2_t4x_find_annexb_start4(const uint8_t *data, uint32_t offset,
++                                          uint32_t length)
++{
++    while (offset + 4u <= length) {
++        if (data[offset] == 0u && data[offset + 1u] == 0u &&
++            data[offset + 2u] == 0u && data[offset + 3u] == 1u)
++            return offset;
++        offset++;
++    }
++    return length;
++}
++
++/*
++ * Split T40/T41 AVPU Annex-B access units (e.g. [SPS][PPS][IDR] or
++ * [VPS][SPS][PPS][IDR]) into one IMPEncoderPack per NAL unit, matching the
++ * stock Ingenic IMP ABI expected by prudynt-t and other standard IMP clients.
++ */
++static uint32_t p2_fill_t4x_packs(P2EncoderChannel *channel,
++                                  const P2HWStream *raw, int64_t timestamp,
++                                  int is_idr)
++{
++    const uint8_t *data = (const uint8_t *)(uintptr_t)raw->virt_addr;
++    uint32_t begin;
++    uint32_t count = 0u;
++    int is_hevc = (channel->codec_type == IMP_ENC_TYPE_HEVC);
++
++    memset(channel->packs, 0, sizeof(channel->packs));
++    if (channel->codec_type != IMP_ENC_TYPE_JPEG && data && raw->length >= 5u &&
++        p2_t4x_find_annexb_start4(data, 0u, raw->length) == 0u) {
++        begin = 0u;
++        while (begin < raw->length && count < P2_MAX_PUBLIC_PACKS) {
++            uint32_t nal_header = begin + 4u;
++            uint32_t next;
++
++            if (nal_header + (is_hevc ? 1u : 0u) >= raw->length)
++                break;
++            if (count + 1u == P2_MAX_PUBLIC_PACKS)
++                next = raw->length;
++            else
++                next = p2_t4x_find_annexb_start4(data, nal_header, raw->length);
++            if (next <= nal_header)
++                break;
++            channel->packs[count].offset = begin;
++            channel->packs[count].length = next - begin;
++            channel->packs[count].timestamp = timestamp;
++            channel->packs[count].sliceType =
++                is_idr ? IMP_ENC_SLICE_I : IMP_ENC_SLICE_P;
++            if (is_hevc)
++                channel->packs[count].nalType.h265NalType =
++                    (IMPEncoderH265NaluType)((data[nal_header] >> 1) & 0x3fu);
++            else
++                channel->packs[count].nalType.h264NalType =
++                    (IMPEncoderH264NaluType)(data[nal_header] & 0x1fu);
++            count++;
++            begin = next;
++        }
++    }
++
++    if (count == 0u) {
++        channel->packs[0].offset = 0u;
++        channel->packs[0].length = raw->length;
++        channel->packs[0].timestamp = timestamp;
++        channel->packs[0].frameEnd = true;
++        channel->packs[0].sliceType =
++            is_idr ? IMP_ENC_SLICE_I : IMP_ENC_SLICE_P;
++        if (is_hevc)
++            channel->packs[0].nalType.h265NalType = is_idr
++                ? IMP_H265_NAL_SLICE_IDR_W_RADL : IMP_H265_NAL_SLICE_TRAIL_R;
++        else
++            channel->packs[0].nalType.h264NalType =
++                channel->codec_type == IMP_ENC_TYPE_JPEG
++                    ? IMP_H264_NAL_UNKNOWN
++                    : (is_idr ? IMP_H264_NAL_SLICE_IDR : IMP_H264_NAL_SLICE);
++        return 1u;
++    }
++
++    channel->packs[count - 1u].frameEnd = true;
++    return count;
++}
++#endif
++
+ static int p2_initialized;
+ static int p2_groups[P2_MAX_GROUPS];
+ #if defined(PLATFORM_T23) || defined(PLATFORM_T30) /* T30: T21, T20 and the real T30 */
+@@ -6706,7 +6788,7 @@
+     uint64_t source_timestamp_us;
+ #endif
+     int is_idr;
+-#if defined(PLATFORM_T31)
++#if defined(PLATFORM_T31) || defined(PLATFORM_T41) || defined(PLATFORM_T40)
+     uint32_t pack_count;
+ #endif
+ 
+@@ -6839,6 +6921,14 @@
+         pthread_mutex_unlock(&ch->lock);
+         return -1;
+     }
++#elif defined(PLATFORM_T41) || defined(PLATFORM_T40)
++    /* Preserve raw->timestamp verbatim and split Annex-B NAL units
++     * (VPS/SPS/PPS/slice) into separate IMPEncoderPack entries like stock IMP. */
++    pack_count = p2_fill_t4x_packs(ch, raw, (int64_t)raw->timestamp, is_idr);
++    if (!pack_count) {
++        pthread_mutex_unlock(&ch->lock);
++        return -1;
++    }
+ #else
+     memset(&ch->packs[0], 0, sizeof(ch->packs[0]));
+     ch->packs[0].offset = 0;
+@@ -6890,6 +6980,9 @@
+ #if defined(PLATFORM_T31)
+     stream->pack = ch->cur_packs;
+     stream->packCount = pack_count;
++#elif defined(PLATFORM_T41) || defined(PLATFORM_T40)
++    stream->pack = &ch->packs[0];
++    stream->packCount = pack_count;
+ #else
+     stream->pack = &ch->packs[0];
+     stream->packCount = 1;

@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Wyze Bulb Cam Setup · Thingino GPL</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-3 -3 30 30'%3E%3Crect x='-3' y='-3' width='30' height='30' rx='7' fill='%23007AFF'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z'/%3E%3C/g%3E%3C/svg%3E">
+<style>:root{
+color-scheme:light dark;
+--bg:#F2F2F7;--card:#FFFFFF;--fill:#E9E9EE;--text:#1C1C1E;--sub:#6E6E73;
+--sep:rgba(60,60,67,.18);--accent:#007AFF;--link:#0066CC;--tint:rgba(0,122,255,.12);
+--green:#34C759;--greentext:#1E7A35;--greentint:rgba(52,199,89,.14);
+--warn:#B25000;--onwarn:#FFFFFF;--warntint:rgba(178,80,0,.11);
+--red:#D70015;--redbtn:#D70015;--redtint:rgba(215,0,21,.11);
+--bar:rgba(248,248,250,.86);--side:#EBEBEF;--code:#F2F2F7;
+--segbg:#E3E3E8;--segsel:#FFFFFF;--sheet:rgba(250,250,252,.98);
+--scrim:rgba(0,0,0,.32);--tiledark:#3A3A3C;--ring:rgba(0,122,255,.55);
+}
+@media (prefers-color-scheme:dark){
+:root{
+--bg:#000000;--card:#1C1C1E;--fill:#2C2C2E;--text:#F5F5F7;--sub:#98989F;
+--sep:rgba(84,84,88,.55);--accent:#0A84FF;--link:#0A84FF;--tint:rgba(10,132,255,.18);
+--green:#30D158;--greentext:#30D158;--greentint:rgba(48,209,88,.18);
+--warn:#FF9F0A;--onwarn:#000000;--warntint:rgba(255,159,10,.15);
+--red:#FF453A;--redbtn:#D70015;--redtint:rgba(255,69,58,.16);
+--bar:rgba(22,22,24,.86);--side:#1C1C1E;--code:#111113;
+--segbg:#2C2C2E;--segsel:#636366;--sheet:rgba(44,44,46,.98);
+--scrim:rgba(0,0,0,.5);--tiledark:#48484A;--ring:rgba(10,132,255,.65);
+}
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.38 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,ul,ol{margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--link)}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:.88em;padding:1px 5px;border-radius:5px;background:var(--fill);color:var(--text)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{display:flex;min-height:100vh}
+.sidebar{display:none}
+.main{flex:1;min-width:0;padding-bottom:calc(82px + env(safe-area-inset-bottom))}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:54px;padding:8px 16px;background:var(--bar);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--sep)}
+.topbrand{display:flex;align-items:center;gap:10px;min-width:0}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12.5px;font-weight:600;background:var(--fill);color:var(--sub);white-space:nowrap}
+.pill.ok{background:var(--greentint);color:var(--greentext)}
+.pill.warn{background:var(--warntint);color:var(--warn)}
+.pill.err{background:var(--redtint);color:var(--red)}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.wrap{max-width:760px;margin:0 auto;padding:16px 16px 28px;display:flex;flex-direction:column;gap:20px}
+.large{font-size:30px;line-height:36px;font-weight:700;letter-spacing:-.02em}
+.subhead{font-size:14px;color:var(--sub);margin-top:4px}
+.hdr{font-size:12.5px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.035em;padding:0 16px 7px}
+.foot{font-size:13px;line-height:1.4;color:var(--sub);padding:7px 16px 0}
+.group{background:var(--card);border-radius:12px;overflow:hidden}
+.cell{position:relative;display:flex;align-items:center;gap:12px;min-height:46px;padding:10px 16px}
+.cell.col{flex-direction:column;align-items:stretch;gap:8px}
+.cell+.cell::before,.rowbtn+.cell::before,.cell+.rowbtn::before,.rowbtn+.rowbtn::before{content:"";position:absolute;top:0;right:0;left:16px;border-top:1px solid var(--sep)}
+.icons>.cell+.cell::before,.icons>.rowbtn+.rowbtn::before,.icons>.cell+.rowbtn::before,.icons>.rowbtn+.cell::before{left:58px}
+.rowbtn{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 16px;border:0;background:transparent;text-align:left;cursor:pointer;transition:background .12s;text-decoration:none;color:var(--text)}
+.rowbtn:hover{background:rgba(127,127,127,.08)}
+.rowbtn:active{background:rgba(127,127,127,.14)}
+.rowbtn.red{color:var(--red)}
+.grow{flex:1;min-width:0}
+.lbl{font-size:16px;line-height:22px;font-weight:400}
+.desc{font-size:13px;line-height:18px;color:var(--sub);margin-top:1px}
+.val{font-size:15px;color:var(--sub);text-align:right;font-variant-numeric:tabular-nums}
+.tile{width:30px;height:30px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#FFFFFF;flex:none}
+.tile .ic{width:17px;height:17px}
+.field{flex:1;min-width:0;border:0;background:transparent;font-size:16px;line-height:22px;color:var(--text);text-align:right;padding:4px 0}
+.field.left{text-align:left}
+.field::placeholder{color:var(--sub);opacity:1}
+.field:focus{color:var(--link);outline:none}
+.field:focus-visible{outline:3px solid var(--ring);outline-offset:-1px;border-radius:6px}
+select.field{appearance:none;-webkit-appearance:none;cursor:pointer;text-align-last:right;margin-left:auto;max-width:64%}
+textarea.codein{width:100%;min-height:110px;padding:10px 12px;border:1px solid var(--sep);border-radius:10px;background:var(--code);font:12.5px/1.45 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--text);resize:vertical}
+.sw{position:relative;width:51px;height:31px;border-radius:16px;border:0;padding:0;background:var(--fill);flex:none;cursor:pointer;transition:background .2s}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#FFFFFF;box-shadow:0 3px 8px rgba(0,0,0,.15),0 1px 1px rgba(0,0,0,.16);transition:left .2s}
+.sw.on{background:var(--green)}
+.sw.on::after{left:22px}
+.seg{display:inline-flex;background:var(--segbg);padding:2px;border-radius:9px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--text);padding:6px 12px;min-height:34px;border-radius:7px;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s}
+.seg button[aria-pressed="true"]{background:var(--segsel);box-shadow:0 1px 3px rgba(0,0,0,.14)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:48px;margin-top:10px;border:0;border-radius:12px;background:var(--accent);color:#FFFFFF;font-size:16px;font-weight:600;cursor:pointer;text-decoration:none;transition:filter .15s,transform .08s,opacity .15s}
+.btn:not(:disabled):hover{filter:brightness(1.06)}
+.btn:not(:disabled):active{transform:scale(.985)}
+.btn:disabled{opacity:.48;cursor:default}
+.btn.sm{width:auto;min-height:38px;margin-top:0;padding:0 14px;font-size:14px;border-radius:10px}
+.btn.sec{background:var(--fill);color:var(--text)}
+.btn.danger{background:var(--redbtn);color:#FFFFFF}
+.btn.plain{background:transparent;color:var(--red);min-height:44px;margin-top:4px}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.stage{position:relative;width:100%;aspect-ratio:16/9;max-height:520px;background:#0A0A0C;border-radius:14px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.stage img,.stage video{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+.stage svg.aioverlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:2;overflow:visible}
+.livebadge{position:absolute;top:10px;left:10px;z-index:3;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;color:#FFFFFF;background:rgba(28,28,30,.72);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:none}
+.aibadge{position:absolute;top:10px;right:10px;z-index:3;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;color:#FFFFFF;background:rgba(28,28,30,.72);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:none;font-variant-numeric:tabular-nums}
+.aibadge .dot{color:#30D158}
+.aibadge.det .dot{color:#FF9F0A}
+.btn.sm.sec[aria-pressed="true"]{background:var(--tint);color:var(--link)}
+.livebadge.live .dot{color:#30D158}
+.livebadge.warn .dot{color:#FF9F0A}
+.livebadge.err .dot{color:#FF453A}
+.stagebar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-top:1px solid var(--sep)}
+.rangewrap{display:flex;align-items:center;gap:12px;width:100%}
+.rangewrap input[type=range]{flex:1;accent-color:var(--accent);min-height:36px}
+.banner{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--warntint);color:var(--warn);font-size:14.5px;line-height:20px;font-weight:500}
+.banner.good{background:var(--greentint);color:var(--greentext)}
+.banner.err{background:var(--redtint);color:var(--red)}
+.codebox{padding:10px 12px;border-radius:10px;background:var(--code);font:12px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-variant-numeric:tabular-nums}
+.tagbadge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;font-size:11.5px;font-weight:600;background:var(--tint);color:var(--link)}
+.tagbadge.good{background:var(--greentint);color:var(--greentext)}
+.tagbadge.warn{background:var(--warntint);color:var(--warn)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.steps{list-style:none;padding:0}
+.step{position:relative;display:flex;gap:12px;padding:12px 16px;font-size:14.5px;line-height:20px}
+.step+.step::before{content:"";position:absolute;top:0;right:0;left:54px;border-top:1px solid var(--sep)}
+.stepn{width:26px;height:26px;border-radius:50%;background:var(--tint);color:var(--link);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;flex:none}
+.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(16px);opacity:0;pointer-events:none;background:#1C1C1E;color:#FFFFFF;padding:10px 16px;border-radius:999px;font-size:14px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.28);z-index:50;transition:opacity .2s,transform .2s}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:25;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:var(--bar);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-top:1px solid var(--sep)}
+.tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:48px;color:var(--sub);text-decoration:none;font-size:11px;font-weight:600;border-radius:10px}
+.tab.active{color:var(--accent)}
+.tab .ic{width:22px;height:22px}
+@media (pointer:coarse){input,select,textarea{font-size:16px!important}.btn.sm{min-height:44px}}
+@media (prefers-reduced-motion:reduce){.sw,.sw::after,.btn,.rowbtn,.toast{transition:none}}
+@media (min-width:900px){
+.tabbar{display:none}
+.main{padding-bottom:36px}
+.sidebar{display:flex;flex-direction:column;width:264px;flex:none;background:var(--side);border-right:1px solid var(--sep);padding:18px 12px;gap:14px;position:sticky;top:0;height:100vh;overflow-y:auto}
+.sidehead{display:flex;align-items:center;gap:10px;padding:4px 8px}
+.navsec{font-size:11px;font-weight:600;color:var(--sub);text-transform:uppercase;letter-spacing:.05em;padding:12px 10px 4px}
+.navsec:first-child{padding-top:2px}
+.nav{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px;border-radius:9px;color:var(--text);text-decoration:none;font-size:14.5px;font-weight:500;transition:background .12s}
+.nav:hover{background:rgba(127,127,127,.1)}
+.nav.active{background:var(--accent);color:#FFFFFF}
+.nav.active .tile{background:rgba(255,255,255,.22)!important}
+.toast{bottom:24px}
+}
+.setup-main{max-width:520px;margin:0 auto;padding:max(32px,env(safe-area-inset-top)) 16px calc(36px + env(safe-area-inset-bottom))}
+.hero{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;margin-bottom:20px}
+.appicon{width:64px;height:64px;border-radius:16px;background:var(--accent);color:#FFFFFF;display:flex;align-items:center;justify-content:center}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
+<symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="13" height="11" rx="2.5"/><path d="M15.5 10.5l5-3v9l-5-3z"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24"><path d="M6.5 18.5h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.7 9 3.8 3.8 0 0 0 6.5 18.5z"/></symbol>
+<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0M6 12.8a9 9 0 0 1 12 0M9.5 16.5a4 4 0 0 1 5 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></symbol>
+<symbol id="i-net" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+<symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7.5 10l3 2.5-3 2.5M12.5 15h4"/></symbol>
+<symbol id="i-chip" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/><path d="M9 3v3.5M15 3v3.5M9 17.5V21M15 17.5V21M3 9h3.5M3 15h3.5M17.5 9H21M17.5 15H21"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v17H7a2.5 2.5 0 0 0-2.5 2.5z"/><path d="M7 17.5h12.5"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2.5V10a4.5 4.5 0 0 0-9 0v4zM10 19a2 2 0 0 0 4 0"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V13M12 16.4v.2"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></symbol>
+</svg>
+<main class="setup-main">
+<header class="hero">
+<span class="appicon"><svg class="ic" style="width:34px;height:34px;stroke-width:1.8" aria-hidden="true"><use href="#i-bulb"/></svg></span>
+<h1 class="large" style="font-size:28px">Set Up Your Bulb Cam</h1>
+<p class="subhead" style="max-width:380px">Connect <b>2.4 GHz Wi-Fi</b> (ATBM6062S), set your local admin password, and optionally configure your private FussLink relay.</p>
+<p id="setup_meta" style="font-size:12.5px;color:var(--sub)">Wyze Bulb Cam · T41NQ · Thingino GPL</p>
+</header>
+<div class="banner err" id="setup_err" role="alert" hidden style="margin-bottom:14px"><svg class="ic"><use href="#i-alert"/></svg><span id="setup_err_t"></span></div>
+<div id="setup_done" hidden style="margin-bottom:18px">
+<div class="banner good" role="status" style="margin-bottom:14px">
+<svg class="ic"><use href="#i-check"/></svg>
+<div><strong id="setup_done_title">Settings Saved!</strong><div id="setup_done_msg" style="margin-top:4px"></div></div>
+</div>
+<div class="group">
+<ol class="steps">
+<li class="step"><span class="stepn">1</span><div><strong>Reconnect your phone or computer</strong> from the <code>THINGINO-xxxx</code> Setup AP back to your Wi-Fi network (<code id="setup_done_ssid"></code>).</div></li>
+<li class="step"><span class="stepn">2</span><div><strong>Open the camera dashboard</strong> at <code id="setup_done_url"></code> (or check your router's DHCP leases).</div></li>
+</ol>
+</div>
+<a class="btn" href="/" style="margin-top:14px">Open Camera Dashboard</a>
+</div>
+<div id="setup_form">
+<section style="margin-bottom:18px">
+<div style="display:flex;justify-content:space-between;align-items:center;padding:0 16px 7px">
+<h2 class="hdr" style="padding:0">2.4 GHz Wi-Fi Network</h2>
+<button class="btn sm sec" id="s_rescan" type="button">Rescan</button>
+</div>
+<div class="group">
+<div id="setup_aps"><div class="cell"><p class="desc">Loading nearby 2.4 GHz networks…</p></div></div>
+<div class="cell"><label class="lbl" for="s_ssid">Network</label><input id="s_ssid" class="field" maxlength="32" placeholder="Pick above or type" autocapitalize="off" spellcheck="false"></div>
+<div class="cell"><label class="lbl" for="s_pass">Password</label><input id="s_pass" class="field" type="password" maxlength="64" placeholder="8–63 chars (blank for open)"></div>
+<div class="cell"><label class="lbl" for="s_qr">Import WIFI: QR</label><input id="s_qr" class="field left" placeholder="WIFI:T:WPA;S:MyNet;P:…;;"><button class="btn sm sec" id="s_qr_btn" type="button">Fill</button></div>
+</div>
+</section>
+<section style="margin-bottom:18px">
+<h2 class="hdr">Security &amp; Preferences</h2>
+<div class="group">
+<div class="cell"><label class="lbl" for="s_name">Camera Name</label><input id="s_name" class="field" maxlength="32" value="wyze-bulbcam"></div>
+<div class="cell"><label class="lbl" for="s_pw">Admin Password</label><input id="s_pw" class="field" type="password" maxlength="64" placeholder="Recommended, 8+ chars (enables SSH)"></div>
+<div class="cell"><label class="lbl" for="s_tz">Time Zone</label><select id="s_tz" class="field"></select><svg class="ic" style="width:14px;height:14px;color:var(--sub)"><use href="#i-down"/></svg></div>
+<div class="cell"><label class="lbl" for="s_fc">Private FussLink URL</label><input id="s_fc" class="field" maxlength="148" placeholder="Optional (stays disabled by default)"></div>
+</div>
+<p class="foot">Air-gapped by default: zero Wyze cloud endpoints, zero hardcoded external DNS, Setup AP stays active until Wi-Fi is configured, and Fuss-Cam Cloud remains off until explicitly enabled.</p>
+</section>
+<button class="btn" id="s_submit" type="button">Save &amp; Connect</button>
+<a class="btn sec" href="/" style="margin-top:10px">Back to Camera Dashboard</a>
+</div>
+</main>
+<script>
+(function(){
+"use strict";
+const TZ = {
+'UTC': 'UTC0', 'America/New_York': 'EST5EDT,M3.2.0,M11.1.0', 'America/Chicago': 'CST6CDT,M3.2.0,M11.1.0',
+'America/Denver': 'MST7MDT,M3.2.0,M11.1.0', 'America/Phoenix': 'MST7', 'America/Los_Angeles': 'PST8PDT,M3.2.0,M11.1.0',
+'America/Anchorage': 'AKST9AKDT,M3.2.0,M11.1.0', 'Pacific/Honolulu': 'HST10', 'America/Toronto': 'EST5EDT,M3.2.0,M11.1.0',
+'America/Vancouver': 'PST8PDT,M3.2.0,M11.1.0', 'America/Halifax': 'AST4ADT,M3.2.0,M11.1.0',
+'America/Mexico_City': 'CST6', 'America/Sao_Paulo': '<-03>3',
+'Europe/London': 'GMT0BST,M3.5.0/1,M10.5.0', 'Europe/Dublin': 'IST-1GMT0,M10.5.0,M3.5.0/1',
+'Europe/Paris': 'CET-1CEST,M3.5.0,M10.5.0/3', 'Europe/Berlin': 'CET-1CEST,M3.5.0,M10.5.0/3',
+'Europe/Madrid': 'CET-1CEST,M3.5.0,M10.5.0/3', 'Europe/Rome': 'CET-1CEST,M3.5.0,M10.5.0/3',
+'Europe/Amsterdam': 'CET-1CEST,M3.5.0,M10.5.0/3', 'Europe/Stockholm': 'CET-1CEST,M3.5.0,M10.5.0/3',
+'Europe/Warsaw': 'CET-1CEST,M3.5.0,M10.5.0/3', 'Europe/Athens': 'EET-2EEST,M3.5.0/3,M10.5.0/4',
+'Europe/Istanbul': '<+03>-3', 'Asia/Dubai': '<+04>-4', 'Asia/Kolkata': 'IST-5:30',
+'Asia/Bangkok': '<+07>-7', 'Asia/Singapore': '<+08>-8', 'Asia/Hong_Kong': 'HKT-8', 'Asia/Shanghai': 'CST-8',
+'Asia/Taipei': 'CST-8', 'Asia/Manila': 'PST-8', 'Asia/Seoul': 'KST-9', 'Asia/Tokyo': 'JST-9',
+'Australia/Perth': 'AWST-8', 'Australia/Brisbane': 'AEST-10', 'Australia/Sydney': 'AEST-10AEDT,M10.1.0,M4.1.0/3',
+'Australia/Melbourne': 'AEST-10AEDT,M10.1.0,M4.1.0/3', 'Pacific/Auckland': 'NZST-12NZDT,M9.5.0,M4.1.0/3'
+};
+const $ = (id) => document.getElementById(id);
+Object.keys(TZ).forEach((k) => { const o = document.createElement("option"); o.value = k; o.textContent = k; $("s_tz").appendChild(o); });
+$("s_tz").value = "UTC";
+function unescapeQr(s){
+return String(s || "").replace(/\\([\\;,:"])/g, "$1");
+}
+function renderNetworks(nets){
+const box = $("setup_aps");
+box.textContent = "";
+if(!Array.isArray(nets) || !nets.length){
+const c = document.createElement("div");
+c.className = "cell";
+const p = document.createElement("p");
+p.className = "desc";
+p.textContent = "Enter your 2.4 GHz Wi-Fi SSID below.";
+c.appendChild(p);
+box.appendChild(c);
+return;
+}
+nets.forEach((n) => {
+const b = document.createElement("button");
+b.type = "button"; b.className = "rowbtn";
+const spL = document.createElement("span");
+spL.className = "grow lbl";
+spL.textContent = n.ssid || "";
+const spV = document.createElement("span");
+spV.className = "val";
+spV.textContent = (n.rssi !== undefined ? n.rssi + " dBm" : "") + (n.security ? (" · " + n.security) : "");
+b.appendChild(spL);
+b.appendChild(spV);
+b.onclick = () => {
+$("s_ssid").value = n.ssid || "";
+if(n.security === "Open") $("s_pass").value = "";
+$("s_pass").focus();
+};
+box.appendChild(b);
+});
+}
+$("s_qr_btn").onclick = () => {
+const raw = $("s_qr").value.trim();
+const sm = raw.match(/(?:^|;)S:((?:\\.|[^;])*)/);
+const pm = raw.match(/(?:^|;)P:((?:\\.|[^;])*)/);
+if(sm) $("s_ssid").value = unescapeQr(sm[1]);
+if(pm) $("s_pass").value = unescapeQr(pm[1]);
+};
+$("s_rescan").onclick = async () => {
+$("s_rescan").disabled = true;
+$("s_rescan").textContent = "Scanning…";
+try {
+const r = await fetch("/api/wifi/scan");
+const d = await r.json();
+renderNetworks(d.networks || []);
+} catch(_) {}
+$("s_rescan").disabled = false;
+$("s_rescan").textContent = "Rescan";
+};
+fetch("/api/setup/info").then((r) => r.json()).then((d) => {
+if(d.name) $("s_name").value = d.name;
+if(d.firmware) $("setup_meta").textContent = (d.name || "Wyze Bulb Cam") + " · " + d.firmware;
+renderNetworks(d.networks || []);
+}).catch(() => { renderNetworks([]); });
+function showSetupDone(ssid, host, pwSet){
+$("setup_form").hidden = true;
+$("setup_done").hidden = false;
+$("setup_done_title").textContent = "Connecting to " + ssid + "…";
+$("setup_done_msg").textContent = "Credentials saved. The Setup AP is now switching to Wi-Fi client mode."
++ (pwSet ? " Admin password saved (SSH & Fuss-Cam unlocked)." : "");
+$("setup_done_ssid").textContent = ssid;
+$("setup_done_url").textContent = "http://" + (host || "wyze-bulbcam") + ".local";
+}
+$("s_submit").onclick = async () => {
+$("setup_err").hidden = true;
+const ssid = $("s_ssid").value;
+const pass = $("s_pass").value;
+const adminPass = $("s_pw").value;
+const camName = $("s_name").value.trim() || "wyze-bulbcam";
+if(!ssid.trim() || ssid.length > 32 || /["\\\r\n]/.test(ssid)){
+$("setup_err_t").textContent = "Enter a valid 2.4 GHz Wi-Fi SSID (1–32 chars, no quotes or backslashes).";
+$("setup_err").hidden = false;
+return;
+}
+if(pass.length > 0 && !/^[0-9a-fA-F]{64}$/.test(pass) && (pass.length < 8 || pass.length > 63)){
+$("setup_err_t").textContent = "WPA2/WPA3 password must be 8–63 characters (or leave blank for an open network).";
+$("setup_err").hidden = false;
+return;
+}
+if(adminPass.length > 0 && (adminPass.length < 8 || adminPass.length > 64)){
+$("setup_err_t").textContent = "Admin password must be 8–64 characters (or leave blank to set later).";
+$("setup_err").hidden = false;
+return;
+}
+const tz = $("s_tz").value;
+const body = new URLSearchParams({
+ssid, pass,
+name: camName, admin_pass: adminPass,
+tz_name: tz, tz_posix: TZ[tz] || "UTC0", fc_server: $("s_fc").value
+}).toString();
+$("s_submit").disabled = true;
+$("s_submit").textContent = "Saving & Connecting…";
+try {
+const r = await fetch("/api/setup", {
+method: "POST",
+headers: { "Content-Type": "application/x-www-form-urlencoded", "X-CCTV-Request": "1", "X-API-Key": "cctv-csrf-1" },
+body
+});
+const d = await r.json().catch(() => ({}));
+if(r.ok && d.ok){
+showSetupDone(ssid, d.hostname || camName, adminPass.length >= 8);
+} else {
+$("setup_err_t").textContent = d.msg || d.error || "Setup failed";
+$("setup_err").hidden = false;
+}
+} catch(_) {
+if(location.hostname === "172.16.0.1"){
+showSetupDone(ssid, camName, adminPass.length >= 8);
+} else {
+$("setup_err_t").textContent = "Connection interrupted while saving — check camera status.";
+$("setup_err").hidden = false;
+}
+}
+$("s_submit").disabled = false;
+$("s_submit").textContent = "Save & Connect";
+};
+})();
+</script>
+</body>
+</html>
