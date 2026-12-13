@@ -160,11 +160,18 @@ int aip_conv2d(aip_ctx_t *ctx,
 
     /* Reset AIP-F: write bit 1, wait for it to clear (aip_f_reset). */
     aip_reg_write(io, AIP_F_CTRL, 0x02);
+    int reset_ok = 0;
     for (int i = 0; i < 1000; ++i) {
         uint32_t ctrl = aip_reg_read(io, AIP_F_CTRL);
-        if ((ctrl & 0x02) == 0)
+        if ((ctrl & 0x02) == 0) {
+            reset_ok = 1;
             break;
+        }
         usleep(10);
+    }
+    if (!reset_ok) {
+        errno = ETIMEDOUT;
+        return -1;
     }
 
     uint32_t in_size = (in_h << 16) | in_w;

@@ -11,6 +11,9 @@ DELAYED=0
 
 if [ -z "$ROOT" ]; then
 	[ -x /etc/init.d/S99fusslink ] && /etc/init.d/S99fusslink stop >/dev/null 2>&1 || true
+	[ -x /etc/init.d/S97onvif_notify ] && /etc/init.d/S97onvif_notify stop >/dev/null 2>&1 || true
+	[ -x /etc/init.d/S96onvif_discovery ] && /etc/init.d/S96onvif_discovery stop >/dev/null 2>&1 || true
+	[ -x /etc/init.d/S96wyze-ai ] && /etc/init.d/S96wyze-ai stop >/dev/null 2>&1 || true
 	[ -x /etc/init.d/S30dropbear ] && /etc/init.d/S30dropbear stop >/dev/null 2>&1 || true
 	killall thingino-fusslink >/dev/null 2>&1 || true
 fi
@@ -18,20 +21,58 @@ fi
 rm -f "${ROOT}/etc/fusslink.conf" \
       "${ROOT}/etc/fusslink_ca.pem" \
       "${ROOT}/etc/wyze-bulb-pw.set" \
+      "${ROOT}/etc/wyze-bulb-auth.conf" \
+      "${ROOT}/etc/wyze-adopt.conf" \
+      "${ROOT}/etc/httpd.conf" \
+      "${ROOT}/etc/wyze-onvif-disabled" \
+      "${ROOT}/etc/prudynt.user.json" \
       "${ROOT}/etc/wyze-bulb-wifi.conf" \
       "${ROOT}/etc/wyze-bulb-net.conf" \
       "${ROOT}/etc/wyze-bulb-ui.conf" \
       "${ROOT}/etc/wyze-bulb-ssh.conf" \
       "${ROOT}/etc/wyze-usb-storage.conf" \
       "${ROOT}/etc/wyze-console-auth.conf" \
+      "${ROOT}/etc/wyze-bulb-ai.conf" \
+      "${ROOT}/etc/thingino-api.key" \
+      "${ROOT}/etc/ntp.source" \
+      "${ROOT}/etc/timezone.source" \
+      "${ROOT}/etc/tz.user.json" \
       "${ROOT}/etc/dropbear/authorized_keys" \
       "${ROOT}/root/.ssh/authorized_keys" \
-      "${ROOT}/overlay/etc/wpa_supplicant.conf" \
-      "${ROOT}/overlay/etc/wpa_supplicant.preset_fallback"
-rm -rf "${ROOT}/run/fusslink" "${ROOT}/run/wyze-bulb"
+      "${ROOT}/etc/dropbear"/dropbear_*_host_key \
+      "${ROOT}/etc/ssl/certs/uhttpd.crt" \
+      "${ROOT}/etc/ssl/private/uhttpd.key" \
+      "${ROOT}/etc/models"/*.mars \
+      "${ROOT}/etc/models"/*.mars.* \
+      "${ROOT}/etc/shadow-" \
+      "${ROOT}/etc/shadow+" \
+      "${ROOT}/etc/wpa_supplicant.preset_fallback"
+rm -rf "${ROOT}/run/fusslink" "${ROOT}/run/wyze-bulb" "${ROOT}/run/wyze-ai" "${ROOT}/tmp/adopted-splash.html"
 mkdir -p "${ROOT}/run/wyze-bulb" "${ROOT}/etc" "${ROOT}/etc/network/interfaces.d" "${ROOT}/etc/default"
 
-# Reset wpa_supplicant.conf to clean unconfigured Setup AP template
+# Unmount any managed-splash bind mount cleanly; avoid copying /rom files onto JFFS2 overlay when not shadowed
+if [ -z "$ROOT" ] && grep -qs ' /var/www/index.html ' /proc/mounts 2>/dev/null; then
+	umount /var/www/index.html 2>/dev/null || umount -l /var/www/index.html 2>/dev/null || true
+fi
+# Restore read-only /rom defaults ONLY for files already modified in overlay (or under mock ROOT)
+for _romf in onvif.json shadow default/ntp.conf timezone TZ hostname hosts; do
+	if [ -r "${ROOT}/rom/etc/${_romf}" ]; then
+		if [ -n "$ROOT" ] || [ -f "/overlay/upper/etc/${_romf}" ] || [ -f "/overlay/etc/${_romf}" ]; then
+			mkdir -p "$(dirname "${ROOT}/etc/${_romf}")"
+			rm -f "${ROOT}/etc/${_romf}" 2>/dev/null || true
+			cp -f "${ROOT}/rom/etc/${_romf}" "${ROOT}/etc/${_romf}" 2>/dev/null || true
+		fi
+	fi
+done
+if [ -n "$ROOT" ] && [ -r "${ROOT}/rom/var/www/index.html" ]; then
+	mkdir -p "${ROOT}/var/www"
+	cp -f "${ROOT}/rom/var/www/index.html" "${ROOT}/var/www/index.html" 2>/dev/null || true
+elif [ -z "$ROOT" ] && { [ -f /overlay/upper/var/www/index.html ] || [ -f /overlay/var/www/index.html ]; }; then
+	# Remove legacy overlay shadow copy so /rom SquashFS index.html shines through cleanly on future OTAs
+	rm -f /overlay/upper/var/www/index.html /overlay/var/www/index.html 2>/dev/null || true
+fi
+
+# Reset wpa_supplicant.conf to clean unconfigured Setup AP template (never mutate /overlay directly)
 cat > "${ROOT}/etc/wpa_supplicant.conf" <<'EOF'
 ctrl_interface=/var/run/wpa_supplicant
 ap_scan=1
@@ -49,11 +90,15 @@ iface wlan0 inet dhcp
 EOF
 : > "${ROOT}/etc/default/resolv.conf"
 
-if [ -z "$ROOT" ]; then
+if [ -n "$ROOT" ]; then
+	rm -f "${ROOT}/etc/thingino.user.json"
+else
 	if command -v jct >/dev/null 2>&1 && [ -f /etc/thingino.json ]; then
-		jct /etc/thingino.json set fusslink.enabled false >/dev/null 2>&1 || true
-		jct /etc/thingino.json set wlan.ssid "" >/dev/null 2>&1 || true
-		jct /etc/thingino.json set wlan.pass "" >/dev/null 2>&1 || true
+		jct /etc/thingino.json restore >/dev/null 2>&1 || {
+			jct /etc/thingino.json set fusslink.enabled false >/dev/null 2>&1 || true
+			jct /etc/thingino.json set wlan.ssid "" >/dev/null 2>&1 || true
+			jct /etc/thingino.json set wlan.pass "" >/dev/null 2>&1 || true
+		}
 	fi
 	sync
 	if [ "$DELAYED" = "1" ]; then

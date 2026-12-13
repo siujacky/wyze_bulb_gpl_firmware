@@ -24,30 +24,95 @@ PROC_MTD="${ROOT}/proc/mtd"
 [ -r "$PROC_MTD" ] || PROC_MTD="/proc/mtd"
 
 json_esc() {
-	printf '%s' "$1" | awk '{
-		gsub(/\\/, "\\\\");
-		gsub(/"/, "\\\"");
-		gsub(/\r/, "");
-		gsub(/\t/, "\\t");
-		printf "%s", (NR>1 ? "\\n" : "") $0;
+	printf '%s' "$1" | awk 'BEGIN {
+		bs = sprintf("%c", 92); qt = sprintf("%c", 34)
+		for (k = 1; k < 32; k++) ctrl[sprintf("%c", k)] = sprintf("%su%04x", bs, k)
+		ctrl[sprintf("%c", 8)]  = bs "b"
+		ctrl[sprintf("%c", 9)]  = bs "t"
+		ctrl[sprintf("%c", 12)] = bs "f"
+		ctrl[sprintf("%c", 13)] = bs "r"
+		first = 1
+	}
+	{
+		if (!first) printf "%sn", bs
+		first = 0
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			if (c == bs) printf "%s%s", bs, bs
+			else if (c == qt) printf "%s%s", bs, qt
+			else if (c in ctrl) printf "%s", ctrl[c]
+			else printf "%s", c
+		}
 	}'
 }
 
+INSPECT_QUIET=0
+
 print_err() {
+	if [ "$INSPECT_QUIET" = "1" ]; then
+		return 1
+	fi
 	printf '{"ok":false,"error":"%s","msg":"%s"}\n' "$(json_esc "$1")" "$(json_esc "${2:-$1}")"
 	exit 1
 }
 
-read_hex4() {
+read_hex_n() {
 	file="$1"
 	off="${2:-0}"
+	cnt="${3:-4}"
 	if command -v hexdump >/dev/null 2>&1; then
-		hexdump -s "$off" -vn 4 -e '4/1 "%02x"' "$file" 2>/dev/null
+		hexdump -s "$off" -vn "$cnt" -e '1/1 "%02x"' "$file" 2>/dev/null
 	elif command -v od >/dev/null 2>&1; then
-		od -An -tx1 -j "$off" -N 4 "$file" 2>/dev/null | tr -d ' \n'
+		od -An -tx1 -j "$off" -N "$cnt" "$file" 2>/dev/null | tr -d ' \t\r\n'
 	elif command -v xxd >/dev/null 2>&1; then
-		xxd -s "$off" -l 4 -p "$file" 2>/dev/null | tr -d '\n'
+		xxd -s "$off" -l "$cnt" -p "$file" 2>/dev/null | tr -d ' \t\r\n'
 	fi
+}
+
+read_hex4() {
+	read_hex_n "$1" "${2:-0}" 4
+}
+
+read_u32_be() {
+	_hx=$(read_hex_n "$1" "${2:-0}" 4)
+	printf '%s\n' "$_hx" | awk 'BEGIN { h="0123456789abcdef"; seen=0 } {
+		seen = 1
+		s = tolower($0)
+		if (length(s) != 8) { print 0; exit }
+		v = 0
+		for (i = 1; i <= 8; i++) {
+			d = index(h, substr(s, i, 1)) - 1
+			if (d < 0) { print 0; exit }
+			v = v * 16 + d
+		}
+		if (v > 16777216) { print 999999999; exit }
+		printf "%.0f\n", v
+	} END { if (!seen) print 0 }'
+}
+
+read_u64_le() {
+	_hx=$(read_hex_n "$1" "${2:-0}" 8)
+	printf '%s\n' "$_hx" | awk 'BEGIN { h="0123456789abcdef"; seen=0 } {
+		seen = 1
+		s = tolower($0)
+		if (length(s) != 16) { print 0; exit }
+		v = 0
+		for (b = 7; b >= 0; b--) {
+			hi = index(h, substr(s, b*2 + 1, 1)) - 1
+			lo = index(h, substr(s, b*2 + 2, 1)) - 1
+			if (hi < 0 || lo < 0) { print 0; exit }
+			byte = hi * 16 + lo
+			if (b >= 4 && byte != 0) { print 999999999; exit }
+			v = v * 256 + byte
+		}
+		if (v > 16777216) { print 999999999; exit }
+		printf "%.0f\n", v
+	} END { if (!seen) print 0 }'
+}
+
+df_avail_kb() {
+	df -k "$1" 2>/dev/null | awk 'NR>1 && NF>=4 { a=$(NF-2) } END { print a }'
 }
 
 file_sha256() {
@@ -58,13 +123,14 @@ file_sha256() {
 	fi
 }
 
-# Read MTD layout from /proc/mtd (or Wyze T41NQ defaults in mock mode)
+# Read MTD layout from $PROC_MTD (or Wyze T41NQ defaults in mock mode)
 read_mtd_layout() {
 	K_DEV="mtd3"; K_OFF=458752;  K_SZ=1638400
 	R_DEV="mtd4"; R_OFF=2097152; R_SZ=6946816
 	D_DEV="mtd5"; D_OFF=9043968; D_SZ=7733248
-	if [ -z "$ROOT" ] && [ -r /proc/mtd ] && grep -q '"kernel"' /proc/mtd 2>/dev/null; then
+	if [ -r "$PROC_MTD" ] && grep -q '"kernel"' "$PROC_MTD" 2>/dev/null; then
 		cur=0
+		found_k=0; found_r=0; found_d=0
 		while read -r dev sz _ name; do
 			dev="${dev%:}"
 			name="${name#\"}"
@@ -72,36 +138,71 @@ read_mtd_layout() {
 			case "$name" in
 				all|upgrade|'') continue ;;
 			esac
+			case "$sz" in
+				''|*[!0-9a-fA-F]*) continue ;;
+			esac
 			sz_dec=$((0x$sz))
 			case "$name" in
-				kernel) K_DEV="$dev"; K_OFF="$cur"; K_SZ="$sz_dec" ;;
-				rootfs) R_DEV="$dev"; R_OFF="$cur"; R_SZ="$sz_dec" ;;
-				data)   D_DEV="$dev"; D_OFF="$cur"; D_SZ="$sz_dec" ;;
+				kernel) K_DEV="$dev"; K_OFF="$cur"; K_SZ="$sz_dec"; found_k=1 ;;
+				rootfs) R_DEV="$dev"; R_OFF="$cur"; R_SZ="$sz_dec"; found_r=1 ;;
+				data)   D_DEV="$dev"; D_OFF="$cur"; D_SZ="$sz_dec"; found_d=1 ;;
 			esac
 			cur=$((cur + sz_dec))
 		done <<EOF
-$(tail -n +2 /proc/mtd)
+$(tail -n +2 "$PROC_MTD")
 EOF
+		if [ "$found_k" -ne 1 ] || [ "$found_r" -ne 1 ] || [ "$found_d" -ne 1 ]; then
+			print_err "unsafe_mtd_layout" "Missing kernel/rootfs/data partition in $PROC_MTD" || return 1
+		fi
 	fi
+	for _d in "$K_DEV" "$R_DEV" "$D_DEV"; do
+		case "$_d" in
+			mtd3|mtd4|mtd5) ;;
+			*)
+				print_err "unsafe_mtd_layout" "Refusing to flash protected or invalid MTD device '$_d'" || return 1
+				;;
+		esac
+	done
 }
 
 inspect_image() {
 	fw="$1"
 	wipe_data="${2:-0}"
-	[ -f "$fw" ] || print_err "image_not_found" "Firmware file not found: $fw"
+	[ -f "$fw" ] || { print_err "image_not_found" "Firmware file not found: $fw"; return 1; }
 	IMG_SZ=$(wc -c < "$fw" 2>/dev/null | tr -d ' \r\n')
-	[ -n "$IMG_SZ" ] && [ "$IMG_SZ" -gt 4096 ] || print_err "invalid_image_size" "Image file is empty or too small"
-	read_mtd_layout
+	[ -n "$IMG_SZ" ] && [ "$IMG_SZ" -gt 4096 ] || { print_err "invalid_image_size" "Image file is empty or too small"; return 1; }
+	read_mtd_layout || return 1
+	K_EXTRACT_SZ="$K_SZ"
+	R_EXTRACT_SZ="$R_SZ"
 	MAGIC=$(read_hex4 "$fw" 0)
 	case "$MAGIC" in
 		06050403)
 			min_need=$((R_OFF + 4096))
-			[ "$IMG_SZ" -ge "$min_need" ] || print_err "truncated_full_image" "Full image too small to contain kernel+rootfs"
-			[ "$IMG_SZ" -le 16777216 ] || print_err "image_too_large" "Full image exceeds 16 MiB SPI NOR"
+			[ "$IMG_SZ" -ge "$min_need" ] || { print_err "truncated_full_image" "Full image too small to contain kernel+rootfs"; return 1; }
+			[ "$IMG_SZ" -le 16777216 ] || { print_err "image_too_large" "Full image exceeds 16 MiB SPI NOR"; return 1; }
 			km=$(read_hex4 "$fw" "$K_OFF")
 			rm=$(read_hex4 "$fw" "$R_OFF")
-			[ "$km" = "27051956" ] || print_err "bad_kernel_offset_magic" "No uImage found at kernel offset $K_OFF (got $km; partition layout mismatch)"
-			[ "$rm" = "68737173" ] || print_err "bad_rootfs_offset_magic" "No SquashFS found at rootfs offset $R_OFF (got $rm; partition layout mismatch)"
+			[ "$km" = "27051956" ] || { print_err "bad_kernel_offset_magic" "No uImage found at kernel offset $K_OFF (got $km; partition layout mismatch)"; return 1; }
+			[ "$rm" = "68737173" ] || { print_err "bad_rootfs_offset_magic" "No SquashFS found at rootfs offset $R_OFF (got $rm; partition layout mismatch)"; return 1; }
+			# Validate uImage header data size at K_OFF+12 (64-byte header + data_size)
+			k_data_sz=$(read_u32_be "$fw" $((K_OFF + 12)))
+			k_used=$((64 + k_data_sz))
+			if [ "$k_data_sz" -le 0 ] || [ "$k_used" -gt "$K_SZ" ] || [ $((K_OFF + k_used)) -gt "$IMG_SZ" ]; then
+				print_err "bad_kernel_size" "uImage payload size ($k_used B) exceeds kernel partition ($K_SZ B) or image bounds" || return 1
+			fi
+			K_EXTRACT_SZ=$(( ((k_used + 4095) / 4096) * 4096 ))
+			[ "$K_EXTRACT_SZ" -gt "$K_SZ" ] && K_EXTRACT_SZ="$K_SZ"
+			# Validate SquashFS 64-bit LE bytes_used at R_OFF+40 so dynamic mtd4 mismatch never truncates rootfs
+			r_used=$(read_u64_le "$fw" $((R_OFF + 40)))
+			case "$r_used" in ''|*[!0-9]*) r_used=0 ;; esac
+			if [ "$r_used" -lt 96 ] || [ "$r_used" -gt "$R_SZ" ] || [ $((R_OFF + r_used)) -gt "$IMG_SZ" ]; then
+				print_err "truncated_rootfs_image" "SquashFS bytes_used ($r_used B) invalid or truncated in full image" || return 1
+			fi
+			r_aligned=$(( ((r_used + 4095) / 4096) * 4096 ))
+			if [ "$r_aligned" -lt 4096 ] || [ "$r_aligned" -gt "$R_SZ" ]; then
+				print_err "rootfs_too_large" "SquashFS ($r_aligned B) exceeds active rootfs partition ($R_SZ B)" || return 1
+			fi
+			R_EXTRACT_SZ="$r_aligned"
 			IMG_TYPE="full_keep_boot"
 			if [ "$wipe_data" = "1" ] && [ "$IMG_SZ" -ge $((D_OFF + 65536)) ]; then
 				PARTS_JSON='["kernel","rootfs","data"]'
@@ -112,22 +213,33 @@ inspect_image() {
 			fi
 			;;
 		68737173)
-			[ "$IMG_SZ" -le "$R_SZ" ] || print_err "rootfs_too_large" "rootfs.squashfs ($IMG_SZ B) exceeds rootfs partition ($R_SZ B)"
+			[ "$IMG_SZ" -le "$R_SZ" ] || { print_err "rootfs_too_large" "rootfs.squashfs ($IMG_SZ B) exceeds rootfs partition ($R_SZ B)"; return 1; }
+			r_used=$(read_u64_le "$fw" 40)
+			case "$r_used" in ''|*[!0-9]*) r_used=0 ;; esac
+			if [ "$r_used" -lt 96 ] || [ "$r_used" -gt "$IMG_SZ" ] || [ "$r_used" -gt "$R_SZ" ]; then
+				print_err "truncated_rootfs_image" "SquashFS bytes_used ($r_used B) exceeds file ($IMG_SZ B) or partition ($R_SZ B)" || return 1
+			fi
 			IMG_TYPE="rootfs"
 			PARTS_JSON='["rootfs"]'
 			PARTS_LIST="rootfs"
 			;;
 		27051956)
-			[ "$IMG_SZ" -le "$K_SZ" ] || print_err "kernel_too_large" "uImage ($IMG_SZ B) exceeds kernel partition ($K_SZ B)"
+			[ "$IMG_SZ" -le "$K_SZ" ] || { print_err "kernel_too_large" "uImage ($IMG_SZ B) exceeds kernel partition ($K_SZ B)"; return 1; }
+			k_data_sz=$(read_u32_be "$fw" 12)
+			k_used=$((64 + k_data_sz))
+			if [ "$k_data_sz" -le 0 ] || [ "$k_used" -gt "$IMG_SZ" ] || [ "$k_used" -gt "$K_SZ" ]; then
+				print_err "truncated_kernel_image" "uImage payload size ($k_used B) exceeds file ($IMG_SZ B) or partition ($K_SZ B)" || return 1
+			fi
 			IMG_TYPE="kernel"
 			PARTS_JSON='["kernel"]'
 			PARTS_LIST="kernel"
 			;;
 		*)
-			print_err "invalid_image_magic" "Unrecognized header magic=$MAGIC (expected full .bin, rootfs.squashfs, or uImage)"
+			print_err "invalid_image_magic" "Unrecognized header magic=$MAGIC (expected full .bin, rootfs.squashfs, or uImage)" || return 1
 			;;
 	esac
 	IMG_SHA=$(file_sha256 "$fw")
+	return 0
 }
 
 print_status() {
@@ -138,8 +250,8 @@ print_status() {
 	staged_sha=""
 	staged_parts="[]"
 	if [ -f "$UPLOAD_FILE" ]; then
-		if ( inspect_image "$UPLOAD_FILE" 0 ) >/dev/null 2>&1; then
-			inspect_image "$UPLOAD_FILE" 0
+		INSPECT_QUIET=1
+		if inspect_image "$UPLOAD_FILE" 0; then
 			staged="true"
 			staged_name=$(basename "$UPLOAD_FILE")
 			staged_sz="$IMG_SZ"
@@ -147,14 +259,15 @@ print_status() {
 			staged_sha="$IMG_SHA"
 			staged_parts="$PARTS_JSON"
 		fi
+		INSPECT_QUIET=0
 	fi
 	log_tail=""
 	flashing="false"
+	if [ -f "${STAGE_DIR}/running" ]; then
+		flashing="true"
+	fi
 	if [ -f "$LOG_FILE" ]; then
 		log_tail=$(tail -n 30 "$LOG_FILE" 2>/dev/null)
-		if [ -f "${STAGE_DIR}/running" ]; then
-			flashing="true"
-		fi
 	fi
 	printf '{"ok":true,"firmware":"wyze-bulbcam-thingino v1.0","platform":"wyze-bulbcam-t41nq","status":"Healthy (GPL Thingino SquashFS)","bootloader_protected":true,"flashing":%s,"staged":%s,"staged_name":"%s","staged_size":%s,"staged_type":"%s","staged_sha256":"%s","staged_partitions":%s,"log":"%s"}\n' \
 		"$flashing" "$staged" "$(json_esc "$staged_name")" "$staged_sz" "$(json_esc "$staged_type")" "$(json_esc "$staged_sha")" "$staged_parts" "$(json_esc "$log_tail")"
@@ -202,122 +315,276 @@ case "$cmd" in
 			exit 0
 		fi
 
-		# Stage self-contained tmpfs busybox + extracted slices so erasing rootfs cannot kill the flasher
-		rm -rf "$STAGE_DIR"
-		mkdir -p "$STAGE_DIR/bin"
-		cp -f /bin/busybox "$STAGE_DIR/bin/busybox" || print_err "stage_failed" "Failed copying busybox to tmpfs"
-		chmod 0755 "$STAGE_DIR/bin/busybox"
-		for app in sh dd flashcp flash_eraseall sync reboot sleep killall pidof watchdog date rm echo wc touch; do
-			ln -sf busybox "$STAGE_DIR/bin/$app"
-		done
+		# Atomic concurrency lock so two flashes can never race on MTD / tmpfs
+		LOCK_DIR="/tmp/appflash.lock"
+		if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+			_lp=""
+			[ -r "$LOCK_DIR/pid" ] && IFS= read -r _lp < "$LOCK_DIR/pid" 2>/dev/null || true
+			if [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null; then
+				print_err "flash_in_progress" "Another firmware flash is already running (pid=$_lp)"
+			fi
+			rm -rf "$LOCK_DIR"
+			mkdir "$LOCK_DIR" 2>/dev/null || print_err "flash_in_progress" "Another firmware flash is already running"
+		fi
+		printf '%s\n' "$$" > "$LOCK_DIR/pid"
 
-		# Extract only the target slices (NEVER mtd0/mtd1/mtd2)
-		K_IMG=""
-		R_IMG=""
-		D_IMG=""
-		case "$IMG_TYPE" in
-			full_keep_boot)
-				K_IMG="$STAGE_DIR/kernel.bin"
-				R_IMG="$STAGE_DIR/rootfs.bin"
-				dd if="$fw" of="$K_IMG" bs=4096 skip=$((K_OFF / 4096)) count=$((K_SZ / 4096)) 2>/dev/null || print_err "extract_failed" "Failed extracting kernel slice"
-				dd if="$fw" of="$R_IMG" bs=4096 skip=$((R_OFF / 4096)) count=$((R_SZ / 4096)) 2>/dev/null || print_err "extract_failed" "Failed extracting rootfs slice"
-				if [ "$wipe" = "1" ] && [ "$IMG_SZ" -ge $((D_OFF + 65536)) ]; then
-					D_IMG="$STAGE_DIR/data.bin"
-					rem=$((IMG_SZ - D_OFF))
-					[ "$rem" -gt "$D_SZ" ] && rem="$D_SZ"
-					dd if="$fw" of="$D_IMG" bs=4096 skip=$((D_OFF / 4096)) count=$((rem / 4096)) 2>/dev/null || print_err "extract_failed" "Failed extracting data slice"
-				fi
-				# Free source upload file in /tmp once slices are extracted to save RAM
-				[ "$fw" = "$UPLOAD_FILE" ] && rm -f "$UPLOAD_FILE"
-				;;
-			rootfs)
-				R_IMG="$STAGE_DIR/rootfs.bin"
-				if [ "$fw" = "$UPLOAD_FILE" ]; then
-					mv -f "$fw" "$R_IMG" || print_err "stage_failed" "Failed moving rootfs image"
-				else
-					cp -f "$fw" "$R_IMG" || print_err "stage_failed" "Failed staging rootfs image"
-				fi
-				;;
-			kernel)
-				K_IMG="$STAGE_DIR/kernel.bin"
-				if [ "$fw" = "$UPLOAD_FILE" ]; then
-					mv -f "$fw" "$K_IMG" || print_err "stage_failed" "Failed moving kernel image"
-				else
-					cp -f "$fw" "$K_IMG" || print_err "stage_failed" "Failed staging kernel image"
+		# Stop heavy daemons BEFORE staging to maximize free RAM on 100 MiB T41NQ
+		for _svc in S32prudyntwd S96wyze-ai S31prudynt S10daynightd S99fusslink; do
+			[ -x "/etc/init.d/$_svc" ] && "/etc/init.d/$_svc" stop >/dev/null 2>&1 || true
+		done
+		killall prudynt mars-detect 2>/dev/null || true
+
+		DATA_EXTRACT_SZ=0
+		if [ "$IMG_TYPE" = "full_keep_boot" ] && [ "$wipe" = "1" ] && [ "$IMG_SZ" -ge $((D_OFF + 65536)) ]; then
+			_rem=$((IMG_SZ - D_OFF))
+			[ "$_rem" -gt "$D_SZ" ] && _rem="$D_SZ"
+			DATA_EXTRACT_SZ=$(( (_rem / 4096) * 4096 ))
+		fi
+
+		# Verify tmpfs free headroom (busybox + uClibc + staged slices + 3 MiB margin)
+		_slice_max="$R_EXTRACT_SZ"
+		[ "$IMG_TYPE" = "kernel" ] && _slice_max="$K_EXTRACT_SZ"
+		if [ "$IMG_TYPE" = "full_keep_boot" ]; then
+			_slice_max=$((R_EXTRACT_SZ + DATA_EXTRACT_SZ))
+		elif [ "$IMG_TYPE" = "rootfs" ] || [ "$IMG_TYPE" = "kernel" ]; then
+			[ "$fw" = "$UPLOAD_FILE" ] && _slice_max=0
+		fi
+		_need_kb=$(( (_slice_max + 1023) / 1024 + 3072 ))
+		_avail_kb=$(df_avail_kb /tmp)
+		case "$_avail_kb" in
+			''|*[!0-9]*) ;;
+			*)
+				if [ "$_avail_kb" -lt "$_need_kb" ]; then
+					rm -rf "$LOCK_DIR"
+					print_err "insufficient_tmpfs_ram" "Need ${_need_kb} KiB free in /tmp, only ${_avail_kb} KiB available"
 				fi
 				;;
 		esac
 
-		cat > "$STAGE_DIR/run.sh" <<EOF
-#!$STAGE_DIR/bin/sh
+		# Stage self-contained tmpfs busybox + dynamic uClibc runtime libs so erasing mtd4
+		# can NEVER SIGBUS/EIO on subsequent execve calls (sync, flashcp, reboot).
+		rm -rf "$STAGE_DIR"
+		mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/lib"
+		cp -f /bin/busybox "$STAGE_DIR/bin/busybox" || { rm -rf "$LOCK_DIR"; print_err "stage_failed" "Failed copying busybox to tmpfs"; }
+		chmod 0755 "$STAGE_DIR/bin/busybox"
+		cp -a /lib/ld-uClibc*.so* /lib/libuClibc*.so* /lib/libc.so* "$STAGE_DIR/lib/" 2>/dev/null || { rm -rf "$LOCK_DIR"; print_err "stage_failed" "Failed staging uClibc runtime libraries to tmpfs"; }
+		cp -a /lib/libm.so* /lib/libgcc_s*.so* "$STAGE_DIR/lib/" 2>/dev/null || true
+		for app in sh dd cp mv cat tail flashcp sync reboot sleep killall pidof watchdog date rm echo wc touch mount umount tee grep; do
+			ln -sf busybox "$STAGE_DIR/bin/$app"
+		done
+
+		# Probe flashcp -A support ONCE (BusyBox prints "Usage: flashcp [-vA] ...")
+		USE_FCP_A=0
+		if "$STAGE_DIR/bin/flashcp" --help 2>&1 | grep -qE -- '(-A|\[-[^]]*A)'; then
+			USE_FCP_A=1
+		fi
+
+		# Move single-partition uploaded image into stage dir (zero extra RAM copy)
+		STAGE_SRC="$fw"
+		DEL_SRC=0
+		if [ "$fw" = "$UPLOAD_FILE" ]; then
+			DEL_SRC=1
+			if [ "$IMG_TYPE" = "rootfs" ] || [ "$IMG_TYPE" = "kernel" ]; then
+				mv -f "$fw" "$STAGE_DIR/single.bin" || { rm -rf "$LOCK_DIR"; print_err "stage_failed" "Failed staging upload image"; }
+				STAGE_SRC="$STAGE_DIR/single.bin"
+			fi
+		fi
+
+		# Safely single-quote STAGE_SRC into env.sh so run.sh never interprets special chars in file paths
+		_q_src=$(printf '%s' "$STAGE_SRC" | sed "s/'/'\\\\''/g")
+		cat > "$STAGE_DIR/env.sh" <<EOF
+STAGE_DIR='$STAGE_DIR'
+LOCK_DIR='$LOCK_DIR'
+LOG_FILE='$LOG_FILE'
+STAGE_SRC='$_q_src'
+DEL_SRC='$DEL_SRC'
+IMG_TYPE='$IMG_TYPE'
+USE_FCP_A='$USE_FCP_A'
+K_DEV='$K_DEV'
+K_OFF='$K_OFF'
+K_EXTRACT_SZ='$K_EXTRACT_SZ'
+R_DEV='$R_DEV'
+R_OFF='$R_OFF'
+R_EXTRACT_SZ='$R_EXTRACT_SZ'
+D_DEV='$D_DEV'
+D_OFF='$D_OFF'
+DATA_EXTRACT_SZ='$DATA_EXTRACT_SZ'
+EOF
+
+		cat > "$STAGE_DIR/run.sh" <<'EOF'
+#!/tmp/appflash/bin/sh
+. /tmp/appflash/env.sh
 export PATH="$STAGE_DIR/bin"
 trap '' HUP INT TERM
+FG_MODE="${1:-0}"
+printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
 touch "$STAGE_DIR/running"
-exec >"$LOG_FILE" 2>&1
 
-echo "=== Wyze Bulb Cam App Update (Bootloader Protected) started at \$(date) ==="
-echo "Bootloader mtd0 (boot), mtd1 (env), mtd2 (backup): UNTOUCHED"
+log_msg() {
+	if [ "$FG_MODE" = "1" ]; then
+		echo "$*" | tee -a "$LOG_FILE"
+	else
+		echo "$*" >> "$LOG_FILE"
+	fi
+}
 
-# Stop media streamer to free RAM
-killall prudynt 2>/dev/null || true
+: > "$LOG_FILE"
+log_msg "=== Wyze Bulb Cam App Update (Bootloader Protected) started at $(date) ==="
+log_msg "Bootloader mtd0 (boot), mtd1 (env), mtd2 (backup): UNTOUCHED"
+
+# Ensure media/AI daemons are stopped to free RAM
+killall prudynt mars-detect 2>/dev/null || true
 sleep 1
 pidof prudynt >/dev/null 2>&1 && killall -9 prudynt 2>/dev/null || true
 
-# Take over hardware watchdog from tmpfs so erasing rootfs cannot trip WDT
+# Take over hardware watchdog cleanly from tmpfs (poll until old daemon releases /dev/watchdog)
 if [ -c /dev/watchdog ]; then
 	killall watchdog 2>/dev/null || true
-	sleep 1
+	_w=0
+	while pidof watchdog >/dev/null 2>&1 && [ "$_w" -lt 10 ]; do
+		[ "$_w" -eq 4 ] && killall -9 watchdog 2>/dev/null || true
+		sleep 1
+		_w=$((_w + 1))
+	done
 	watchdog -T 15 -t 5 -F /dev/watchdog &
 fi
 
 do_flash() {
-	part_name="\$1"
-	mtd_path="\$2"
-	img_path="\$3"
-	echo "Flashing \$part_name -> \$mtd_path (\$(wc -c < "\$img_path" 2>/dev/null) bytes)..."
-	if flashcp -v -A "\$img_path" "\$mtd_path" 2>&1; then
-		sync
-		return 0
+	part_name="$1"
+	mtd_path="$2"
+	img_path="$3"
+	case "${mtd_path##*/}" in
+		mtd3|mtd4|mtd5) ;;
+		*)
+			log_msg "REFUSING protected MTD target: $mtd_path"
+			return 1
+			;;
+	esac
+	log_msg "Flashing $part_name -> $mtd_path ($(wc -c < "$img_path" 2>/dev/null) bytes)..."
+	if [ "$USE_FCP_A" = "1" ]; then
+		flashcp -v -A "$img_path" "$mtd_path" >> "$LOG_FILE" 2>&1
+		_rc=$?
+	else
+		flashcp -v "$img_path" "$mtd_path" >> "$LOG_FILE" 2>&1
+		_rc=$?
 	fi
-	flash_eraseall "\$mtd_path" 2>&1 || true
-	flashcp -v "\$img_path" "\$mtd_path" 2>&1 || return 1
+	[ "$FG_MODE" = "1" ] && tail -n 10 "$LOG_FILE" 2>/dev/null || true
+	if [ "$_rc" -ne 0 ]; then
+		log_msg "ERROR: flashcp failed on $part_name ($mtd_path) rc=$_rc"
+		return 1
+	fi
 	sync
 	return 0
 }
 
+LIB_BOUND=0
+MTD4_TOUCHED=0
+bind_stage_lib() {
+	if [ -d "$STAGE_DIR/lib" ] && [ "$LIB_BOUND" = "0" ]; then
+		if mount -o bind "$STAGE_DIR/lib" /lib >> "$LOG_FILE" 2>&1; then
+			LIB_BOUND=1
+		fi
+	fi
+}
+
 ok=1
-if [ -n "$K_IMG" ] && [ -f "$K_IMG" ]; then
-	do_flash "kernel" "/dev/$K_DEV" "$K_IMG" || ok=0
-fi
-if [ "\$ok" = "1" ] && [ -n "$R_IMG" ] && [ -f "$R_IMG" ]; then
-	do_flash "rootfs" "/dev/$R_DEV" "$R_IMG" || ok=0
-fi
-if [ "\$ok" = "1" ] && [ -n "$D_IMG" ] && [ -f "$D_IMG" ]; then
-	do_flash "data" "/dev/$D_DEV" "$D_IMG" || ok=0
-fi
+case "$IMG_TYPE" in
+	full_keep_boot)
+		# Step 1: Extract rootfs & optional data BEFORE touching mtd3 so ENOSPC can never split-brain kernel+rootfs
+		if ! dd if="$STAGE_SRC" of="$STAGE_DIR/rootfs.bin" bs=4096 skip=$((R_OFF / 4096)) count=$((R_EXTRACT_SZ / 4096)) >> "$LOG_FILE" 2>&1; then
+			log_msg "ERROR: failed extracting rootfs slice"
+			ok=0
+		fi
+		if [ "$ok" = "1" ] && [ "$DATA_EXTRACT_SZ" -gt 0 ]; then
+			if ! dd if="$STAGE_SRC" of="$STAGE_DIR/data.bin" bs=4096 skip=$((D_OFF / 4096)) count=$((DATA_EXTRACT_SZ / 4096)) >> "$LOG_FILE" 2>&1; then
+				log_msg "ERROR: failed extracting data slice"
+				ok=0
+			fi
+		fi
+		# Step 2: Extract kernel slice, free source upload, then flash kernel (mtd3)
+		if [ "$ok" = "1" ]; then
+			if dd if="$STAGE_SRC" of="$STAGE_DIR/kernel.bin" bs=4096 skip=$((K_OFF / 4096)) count=$((K_EXTRACT_SZ / 4096)) >> "$LOG_FILE" 2>&1; then
+				[ "$DEL_SRC" = "1" ] && rm -f "$STAGE_SRC"
+				do_flash "kernel" "/dev/$K_DEV" "$STAGE_DIR/kernel.bin" || ok=0
+				rm -f "$STAGE_DIR/kernel.bin"
+			else
+				log_msg "ERROR: failed extracting kernel slice"
+				ok=0
+			fi
+		fi
+		# Step 3: Bind-mount staged uClibc over /lib BEFORE erasing live SquashFS mtd4
+		if [ "$ok" = "1" ]; then
+			bind_stage_lib
+			MTD4_TOUCHED=1
+			do_flash "rootfs" "/dev/$R_DEV" "$STAGE_DIR/rootfs.bin" || ok=0
+			rm -f "$STAGE_DIR/rootfs.bin"
+		fi
+		# Step 4: Remount /overlay RO before flashing optional JFFS2 data partition mtd5
+		if [ "$ok" = "1" ] && [ "$DATA_EXTRACT_SZ" -gt 0 ] && [ -f "$STAGE_DIR/data.bin" ]; then
+			sync
+			mount -o remount,ro /overlay >> "$LOG_FILE" 2>&1 || true
+			do_flash "data" "/dev/$D_DEV" "$STAGE_DIR/data.bin" || ok=0
+			rm -f "$STAGE_DIR/data.bin"
+		fi
+		;;
+	rootfs)
+		if [ "$STAGE_SRC" != "$STAGE_DIR/single.bin" ]; then
+			cp -f "$STAGE_SRC" "$STAGE_DIR/single.bin" >> "$LOG_FILE" 2>&1 || ok=0
+		fi
+		if [ "$ok" = "1" ]; then
+			bind_stage_lib
+			MTD4_TOUCHED=1
+			do_flash "rootfs" "/dev/$R_DEV" "$STAGE_DIR/single.bin" || ok=0
+			rm -f "$STAGE_DIR/single.bin"
+		fi
+		;;
+	kernel)
+		if [ "$STAGE_SRC" != "$STAGE_DIR/single.bin" ]; then
+			cp -f "$STAGE_SRC" "$STAGE_DIR/single.bin" >> "$LOG_FILE" 2>&1 || ok=0
+		fi
+		if [ "$ok" = "1" ]; then
+			do_flash "kernel" "/dev/$K_DEV" "$STAGE_DIR/single.bin" || ok=0
+			rm -f "$STAGE_DIR/single.bin"
+		fi
+		;;
+esac
 
 rm -f "$STAGE_DIR/running"
-if [ "\$ok" = "1" ]; then
-	echo "=== App Update COMPLETE (Bootloader Untouched) at \$(date) — Rebooting in 3s ==="
+if [ "$ok" = "1" ]; then
+	log_msg "=== App Update COMPLETE (Bootloader Untouched) at $(date) — Rebooting in 3s ==="
 	sync
 	sleep 3
 	[ -w /proc/jz/reset/reset ] && echo wdt > /proc/jz/reset/reset 2>/dev/null || true
 	sleep 2
 	reboot -f
 else
-	echo "=== App Update FAILED — Bootloader is untouched; check log above ==="
-	killall watchdog 2>/dev/null || true
+	log_msg "=== App Update FAILED — Bootloader is untouched; check log above ==="
+	rm -f "$STAGE_DIR/kernel.bin" "$STAGE_DIR/rootfs.bin" "$STAGE_DIR/data.bin" "$STAGE_DIR/single.bin"
+	if [ "$LIB_BOUND" = "1" ] && [ "$MTD4_TOUCHED" = "0" ]; then
+		umount -l /lib >> "$LOG_FILE" 2>&1 || true
+	fi
+	rm -rf "$LOCK_DIR"
+	if [ "$MTD4_TOUCHED" = "0" ] && [ -x /etc/init.d/K99watchdog ]; then
+		killall watchdog 2>/dev/null || true
+		/etc/init.d/K99watchdog start >/dev/null 2>&1 || true
+	fi
+	exit 1
 fi
 EOF
 		chmod 0755 "$STAGE_DIR/run.sh"
 
 		if [ "$bg" -eq 1 ]; then
-			( sleep 2; exec "$STAGE_DIR/bin/sh" "$STAGE_DIR/run.sh" ) </dev/null >/dev/null 2>&1 &
+			touch "$STAGE_DIR/running"
+			if command -v setsid >/dev/null 2>&1; then
+				setsid "$STAGE_DIR/bin/sh" -c "sleep 2; exec \"$STAGE_DIR/bin/sh\" \"$STAGE_DIR/run.sh\" 0" </dev/null >/dev/null 2>&1 &
+			else
+				( sleep 2; exec "$STAGE_DIR/bin/sh" "$STAGE_DIR/run.sh" 0 ) </dev/null >/dev/null 2>&1 &
+			fi
 			printf '{"ok":true,"file":"%s","type":"%s","size":%s,"sha256":"%s","partitions":%s,"bootloader_untouched":true,"msg":"App update started (%s); bootloader mtd0/mtd1 untouched"}\n' \
 				"$(json_esc "$(basename "$fw")")" "$IMG_TYPE" "$IMG_SZ" "$IMG_SHA" "$PARTS_JSON" "$PARTS_LIST"
 		else
 			echo "Starting bootloader-safe app update ($PARTS_LIST)..."
-			exec "$STAGE_DIR/bin/sh" "$STAGE_DIR/run.sh"
+			exec "$STAGE_DIR/bin/sh" "$STAGE_DIR/run.sh" 1
 		fi
 		;;
 

@@ -22,30 +22,35 @@
 #define IOCTL_SOC_NNA_WRCH_START    _IOWR(SOC_NNA_MAGIC, 5, int)
 #define IOCTL_SOC_NNA_VERSION       _IOWR(SOC_NNA_MAGIC, 6, int)
 
-/* L2 cache offset for ORAM (from device.c) */
+/* L2 cache size register for T41 ORAM offset (matches core/device.c) */
+#define L2CACHE_SIZE_PADDR          0x12200000
 #define L2CACHE_SIZE_OFFSET         0x60
-#define GPIO_BASE                   0x10010000
 
 static uint32_t get_l2cache_offset(void) {
-    int fd = open("/dev/mem", O_RDWR | O_SYNC);
+    int fd = open("/dev/mem", O_RDONLY | O_SYNC);
     if (fd < 0) return 0x20000;  /* Default 128KB */
-    
-    void *gpio = mmap(NULL, 0x1000, PROT_READ, MAP_SHARED, fd, GPIO_BASE);
-    if (gpio == MAP_FAILED) {
+
+    void *reg = mmap(NULL, 0x1000, PROT_READ, MAP_SHARED, fd, L2CACHE_SIZE_PADDR);
+    if (reg == MAP_FAILED) {
         close(fd);
         return 0x20000;
     }
-    
-    uint32_t val = *(volatile uint32_t *)((char *)gpio + L2CACHE_SIZE_OFFSET);
-    munmap(gpio, 0x1000);
+
+    uint32_t val = *(volatile uint32_t *)((char *)reg + L2CACHE_SIZE_OFFSET);
+    munmap(reg, 0x1000);
     close(fd);
-    
-    /* L2 cache size encoding: 0=128KB, 1=256KB, etc. */
-    return (val & 0x3) * 0x20000 + 0x20000;
+
+    uint32_t bits = (val >> 10) & 0x7U;
+    switch (bits) {
+        case 1:  return 0x20000; /* 128 KB */
+        case 2:  return 0x40000; /* 256 KB */
+        default: return 0x20000; /* T41NQ default 128 KB */
+    }
 }
 
 int nna_dma_init(nna_dma_ctx_t *ctx) {
     memset(ctx, 0, sizeof(*ctx));
+    ctx->fd = -1;
     
     /* Open NNA device */
     ctx->fd = open("/dev/soc-nna", O_RDWR);
@@ -59,6 +64,7 @@ int nna_dma_init(nna_dma_ctx_t *ctx) {
     if (memfd < 0) {
         perror("nna_dma_init: open /dev/mem");
         close(ctx->fd);
+        ctx->fd = -1;
         return -1;
     }
     
@@ -74,6 +80,7 @@ int nna_dma_init(nna_dma_ctx_t *ctx) {
         perror("nna_dma_init: mmap desram");
         close(memfd);
         close(ctx->fd);
+        ctx->fd = -1;
         return -1;
     }
     
@@ -83,8 +90,10 @@ int nna_dma_init(nna_dma_ctx_t *ctx) {
     if (ctx->dma_io_vaddr == MAP_FAILED) {
         perror("nna_dma_init: mmap dma_io");
         munmap(ctx->desram_vaddr, NNA_DMA_DESRAM_SIZE);
+        ctx->desram_vaddr = NULL;
         close(memfd);
         close(ctx->fd);
+        ctx->fd = -1;
         return -1;
     }
     
@@ -96,8 +105,11 @@ int nna_dma_init(nna_dma_ctx_t *ctx) {
         perror("nna_dma_init: mmap oram");
         munmap(ctx->dma_io_vaddr, NNA_DMA_IOSIZE);
         munmap(ctx->desram_vaddr, NNA_DMA_DESRAM_SIZE);
+        ctx->dma_io_vaddr = NULL;
+        ctx->desram_vaddr = NULL;
         close(memfd);
         close(ctx->fd);
+        ctx->fd = -1;
         return -1;
     }
     
@@ -124,11 +136,21 @@ void nna_dma_cleanup(nna_dma_ctx_t *ctx) {
     if (ctx->fd >= 0)
         close(ctx->fd);
     memset(ctx, 0, sizeof(*ctx));
+    ctx->fd = -1;
 }
 
 /* Write descriptor chain and start DMA read (DDR -> ORAM) using kernel ioctl */
 int nna_dma_ddr_to_oram(nna_dma_ctx_t *ctx, uint32_t ddr_paddr,
                         uint32_t oram_offset, uint32_t size) {
+    if (!ctx || ctx->fd < 0 || !ctx->desram_vaddr || size == 0 ||
+        (size & 63U) != 0 || (ddr_paddr & 63U) != 0 || (oram_offset & 63U) != 0) {
+        return -1;
+    }
+    uint32_t max_des = (NNA_DMA_DESRAM_SIZE / 16U);
+    uint32_t needed_des = 1U + ((size + NNA_MAX_TRANSFER - 1U) / NNA_MAX_TRANSFER);
+    if (needed_des > max_des || size > DES_TOTAL_BYTES_MASK) {
+        return -1;
+    }
     volatile uint64_t *des = (volatile uint64_t *)ctx->desram_vaddr;
     uint32_t oram_paddr = ctx->oram_paddr + oram_offset;
 
@@ -181,6 +203,15 @@ int nna_dma_ddr_to_oram(nna_dma_ctx_t *ctx, uint32_t ddr_paddr,
 /* Write descriptor chain and start DMA write (ORAM -> DDR) using kernel ioctl */
 int nna_dma_oram_to_ddr(nna_dma_ctx_t *ctx, uint32_t oram_offset,
                         uint32_t ddr_paddr, uint32_t size) {
+    if (!ctx || ctx->fd < 0 || !ctx->desram_vaddr || size == 0 ||
+        (size & 63U) != 0 || (ddr_paddr & 63U) != 0 || (oram_offset & 63U) != 0) {
+        return -1;
+    }
+    uint32_t max_des = (NNA_DMA_DESRAM_SIZE / 16U);
+    uint32_t needed_des = 1U + ((size + NNA_MAX_TRANSFER - 1U) / NNA_MAX_TRANSFER);
+    if (needed_des > max_des || size > DES_TOTAL_BYTES_MASK) {
+        return -1;
+    }
     volatile uint64_t *des = (volatile uint64_t *)ctx->desram_vaddr;
     uint32_t oram_paddr = ctx->oram_paddr + oram_offset;
 

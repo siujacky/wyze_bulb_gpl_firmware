@@ -38,12 +38,26 @@ SYSUPGRADE_BIN="${WYZE_SYSUPGRADE_BIN:-/sbin/sysupgrade}"
 APPFLASH_BIN="${WYZE_APPFLASH_BIN:-/usr/sbin/wyze-app-flash}"
 
 json_esc() {
-	printf '%s' "$1" | awk '{
-		gsub(/\\/, "\\\\");
-		gsub(/"/, "\\\"");
-		gsub(/\r/, "");
-		gsub(/\t/, "\\t");
-		printf "%s", (NR>1 ? "\\n" : "") $0;
+	printf '%s' "$1" | awk 'BEGIN {
+		bs = sprintf("%c", 92); qt = sprintf("%c", 34)
+		for (k = 1; k < 32; k++) ctrl[sprintf("%c", k)] = sprintf("%su%04x", bs, k)
+		ctrl[sprintf("%c", 8)]  = bs "b"
+		ctrl[sprintf("%c", 9)]  = bs "t"
+		ctrl[sprintf("%c", 12)] = bs "f"
+		ctrl[sprintf("%c", 13)] = bs "r"
+		first = 1
+	}
+	{
+		if (!first) printf "%sn", bs
+		first = 0
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			if (c == bs) printf "%s%s", bs, bs
+			else if (c == qt) printf "%s%s", bs, qt
+			else if (c in ctrl) printf "%s", ctrl[c]
+			else printf "%s", c
+		}
 	}'
 }
 
@@ -132,8 +146,16 @@ unmount_ramdisk() {
 	fi
 	sync 2>/dev/null || true
 	if is_ramdisk_mounted; then
-		umount "$RAMDISK_MNT" 2>/dev/null || umount -l "$RAMDISK_MNT" 2>/dev/null || return 1
-		sync 2>/dev/null || true
+		_try=0
+		while [ "$_try" -lt 6 ]; do
+			if umount "$RAMDISK_MNT" 2>/dev/null; then
+				sync 2>/dev/null || true
+				return 0
+			fi
+			usleep 500000 2>/dev/null || sleep 1
+			_try=$((_try + 1))
+		done
+		return 1
 	fi
 	return 0
 }
@@ -165,10 +187,28 @@ export_ramdisk() {
 	disconnect_usb_lun
 	unmount_ramdisk || return 4
 	mkdir -p "$(dirname "$RAMDISK_IMG")"
+	_need_recreate=0
 	if [ ! -f "$RAMDISK_IMG" ]; then
+		_need_recreate=1
+	elif [ -n "$ROOT" ]; then
+		_cur_tag=$(tr -d '\r\n' < "$RAMDISK_IMG" 2>/dev/null || true)
+		[ "$_cur_tag" != "MOCK_FAT32_${sz_mb}M" ] && _need_recreate=1
+	else
+		_cur_sz=$(wc -c < "$RAMDISK_IMG" 2>/dev/null | tr -d ' \r\n')
+		_want_sz=$((sz_mb * 1048576))
+		[ "$_cur_sz" != "$_want_sz" ] && _need_recreate=1
+	fi
+	if [ "$_need_recreate" = "1" ]; then
+		rm -f "$RAMDISK_IMG"
 		if [ -n "$ROOT" ]; then
 			printf 'MOCK_FAT32_%sM\n' "$sz_mb" > "$RAMDISK_IMG"
 		else
+			_avail_kb=$(df -k /tmp 2>/dev/null | awk 'NR>1 && NF>=4 { a=$(NF-2) } END { print a }')
+			_need_kb=$(( (sz_mb + 12) * 1024 ))
+			case "$_avail_kb" in
+				''|*[!0-9]*) ;;
+				*) [ "$_avail_kb" -lt "$_need_kb" ] && return 9 ;;
+			esac
 			truncate -s "${sz_mb}M" "$RAMDISK_IMG" 2>/dev/null \
 				|| dd if=/dev/zero of="$RAMDISK_IMG" bs=1M count="$sz_mb" 2>/dev/null \
 				|| return 7
@@ -226,10 +266,18 @@ unmount_sd() {
 		elif command -v lsof >/dev/null 2>&1; then
 			pids=$(lsof 2>/dev/null | awk -v mp="$MOUNT_POINT" 'index($0, mp) { print $1 }' | sort -u)
 			[ -n "$pids" ] && kill $pids 2>/dev/null || true
-			sleep 1
 		fi
-		umount "$MOUNT_POINT" 2>/dev/null || umount -l "$MOUNT_POINT" 2>/dev/null || return 1
-		sync 2>/dev/null || true
+		# Retry normal umount up to 3s; never lazy-unmount before RW USB export!
+		_try=0
+		while [ "$_try" -lt 6 ]; do
+			if umount "$MOUNT_POINT" 2>/dev/null; then
+				sync 2>/dev/null || true
+				return 0
+			fi
+			usleep 500000 2>/dev/null || sleep 1
+			_try=$((_try + 1))
+		done
+		return 1
 	fi
 	return 0
 }
@@ -237,6 +285,8 @@ unmount_sd() {
 mount_sd() {
 	mkdir -p "$(dirname "$HOLD_FLAG")"
 	printf '1\n' > "$HOLD_FLAG"
+	_was_exported=0
+	[ -n "$(lun_file_val)" ] && _was_exported=1
 	disconnect_usb_lun
 	if ! sd_present; then
 		return 1
@@ -246,9 +296,15 @@ mount_sd() {
 		printf '1\n' > "$MOCK_MOUNT_FLAG"
 		return 0
 	fi
+	# If already cleanly mounted and was not exported over USB, avoid disruptive mdev -s
+	if [ "$_was_exported" = "0" ] && is_sd_mounted; then
+		return 0
+	fi
 	# Refresh partition table & discard stale host-written cache
 	usleep 300000 2>/dev/null || sleep 1
-	if command -v blockdev >/dev/null 2>&1 && [ -b "$SD_DEV" ]; then
+	if command -v partprobe >/dev/null 2>&1 && [ -b "$SD_DEV" ]; then
+		partprobe "$SD_DEV" >/dev/null 2>&1 || true
+	elif command -v blockdev >/dev/null 2>&1 && [ -b "$SD_DEV" ]; then
 		blockdev --rereadpt "$SD_DEV" >/dev/null 2>&1 || true
 	fi
 	mdev -s >/dev/null 2>&1 || true
@@ -293,8 +349,10 @@ list_sd_images_json() {
 	for dir in "$MOUNT_POINT" "$RAMDISK_MNT"; do
 		if [ "$dir" = "$MOUNT_POINT" ]; then
 			is_sd_mounted || continue
+			src_tag="sd"
 		else
 			is_ramdisk_mounted || continue
+			src_tag="ramdisk"
 		fi
 		[ -d "$dir" ] || continue
 		for f in "$dir"/*.bin "$dir"/rootfs.squashfs "$dir"/uImage "$dir"/uImage.*; do
@@ -302,7 +360,7 @@ list_sd_images_json() {
 			bn=$(basename "$f")
 			sz=$(wc -c < "$f" 2>/dev/null | tr -d ' \r\n')
 			[ -n "$sz" ] || sz=0
-			entry="{\"name\":\"$(json_esc "$bn")\",\"size\":$sz}"
+			entry="{\"name\":\"$(json_esc "$bn")\",\"size\":$sz,\"source\":\"$src_tag\"}"
 			out="${out:+${out},}${entry}"
 		done
 	done
@@ -337,17 +395,18 @@ print_err() {
 }
 
 read_magic_hex() {
+	off="${2:-0}"
 	if command -v hexdump >/dev/null 2>&1; then
-		hexdump -vn 4 -e '4/1 "%02x"' "$1" 2>/dev/null
+		hexdump -s "$off" -vn 4 -e '4/1 "%02x"' "$1" 2>/dev/null
 	elif command -v od >/dev/null 2>&1; then
-		od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n'
+		od -An -tx1 -j "$off" -N4 "$1" 2>/dev/null | tr -d ' \n'
 	elif command -v xxd >/dev/null 2>&1; then
-		xxd -l 4 -p "$1" 2>/dev/null | tr -d '\n'
+		xxd -s "$off" -l 4 -p "$1" 2>/dev/null | tr -d '\n'
 	fi
 }
 
 rootfs_part_max_bytes() {
-	max_b=7340032
+	max_b=6946816
 	if [ -z "$ROOT" ] && [ -r /proc/mtd ]; then
 		hex_sz=$(awk '$4 == "\"rootfs\"" { print $2; exit }' /proc/mtd 2>/dev/null)
 		if [ -n "$hex_sz" ]; then
@@ -360,10 +419,20 @@ rootfs_part_max_bytes() {
 
 validate_firmware_file() {
 	fw="$1"
+	req_full="${2:-0}"
 	[ -f "$fw" ] || print_err "image_not_found" "Firmware image not found: $fw"
 	sz=$(wc -c < "$fw" 2>/dev/null | tr -d ' \r\n')
 	[ -n "$sz" ] && [ "$sz" -gt 4096 ] || print_err "invalid_image_size" "Image file is empty or too small"
-	magic=$(read_magic_hex "$fw")
+	magic=$(read_magic_hex "$fw" 0)
+	if [ "$req_full" = "1" ]; then
+		[ "$magic" = "06050403" ] || print_err "invalid_full_image_magic" "--full requires a complete 16 MiB T41 NOR image (magic 06050403)"
+		[ "$sz" -eq 16777216 ] || print_err "invalid_full_image_size" "--full requires an exact 16 MiB (16777216 B) NOR image (got $sz B)"
+		km=$(read_magic_hex "$fw" 458752)
+		rm=$(read_magic_hex "$fw" 2097152)
+		[ "$km" = "27051956" ] || print_err "bad_kernel_offset_magic" "Missing uImage at 0x70000 in full image (got $km)"
+		[ "$rm" = "68737173" ] || print_err "bad_rootfs_offset_magic" "Missing SquashFS at 0x200000 in full image (got $rm)"
+		return 0
+	fi
 	case "$magic" in
 		06050403)
 			[ "$sz" -le 16777216 ] || print_err "image_too_large" "Full image exceeds 16 MiB SPI NOR"
@@ -399,14 +468,14 @@ resolve_sd_image() {
 		return 1
 	fi
 	case "$req" in
-		*..* | *" "* | *";"* | *"|"* | *"&"* | *'$'*)
+		*..* | *//* | *[!A-Za-z0-9._/-]*)
 			return 2
 			;;
 		/*)
-			# Allow explicit absolute path only inside /mnt/mmcblk0p1, /mnt/usb-ramdisk, or /tmp
+			# Allow explicit absolute path only inside $MOUNT_POINT, $RAMDISK_MNT, or ${ROOT}/tmp
 			case "$req" in
-				"$MOUNT_POINT"/*|"$RAMDISK_MNT"/*|/mnt/mmcblk0p1/*|/mnt/usb-ramdisk/*|/tmp/*)
-					[ -f "$req" ] && { printf '%s' "$req"; return 0; }
+				"$MOUNT_POINT"/*|"$RAMDISK_MNT"/*|"${ROOT}/tmp"/*)
+					[ -f "$req" ] && [ ! -L "$req" ] && { printf '%s' "$req"; return 0; }
 					return 1
 					;;
 				*) return 2 ;;
@@ -415,7 +484,7 @@ resolve_sd_image() {
 		*)
 			for base in "$MOUNT_POINT" "$RAMDISK_MNT"; do
 				cand="$base/$req"
-				[ -f "$cand" ] && { printf '%s' "$cand"; return 0; }
+				[ -f "$cand" ] && [ ! -L "$cand" ] && { printf '%s' "$cand"; return 0; }
 			done
 			return 1
 			;;
@@ -498,6 +567,7 @@ case "$cmd" in
 			case "$rc" in
 				2) print_err "gadget_not_ready" "USB ConfigFS mass storage gadget is not active" ;;
 				6) print_err "invalid_size" "RAM disk size must be 4..32 MiB" ;;
+				9) print_err "insufficient_ram" "Not enough free /tmp RAM for ${sz_mb} MiB USB RAM drive" ;;
 				*) print_err "ramdisk_failed" "Failed to export USB RAM drive (rc=$rc)" ;;
 			esac
 		fi
@@ -550,6 +620,11 @@ case "$cmd" in
 				*) target_img="$a" ;;
 			esac
 		done
+		if [ "$full_mode" -eq 1 ]; then
+			print_err "full_flash_blocked" "Full NOR flash (mtd0/mtd1/mtd2) is blocked on-device to protect the bootloader. Use bootloader-safe app flash or USB Cloner."
+		fi
+		# Protect against SIGHUP if disconnect_usb_lun briefly cycles UDC while running over /dev/ttyGS0
+		trap '' HUP
 		# Always disconnect USB storage & cleanly mount SD / RAM drive before flashing
 		disconnect_usb_lun
 		if sd_present && ! is_sd_mounted; then
@@ -563,37 +638,23 @@ case "$cmd" in
 			[ "$rc" -eq 2 ] && print_err "invalid_image_path" "Invalid firmware filename or path"
 			print_err "image_not_found" "No flashable firmware image (.bin, rootfs.squashfs, uImage) found on SD or USB RAM drive"
 		}
-		validate_firmware_file "$img_path"
+		validate_firmware_file "$img_path" 0
 		if [ -n "$ROOT" ]; then
 			# Mock-root test mode: record planned flash without touching host
 			mkdir -p "${ROOT}/run"
 			printf '%s\n' "$img_path" > "${ROOT}/run/usb-sdcard.last_flash"
-			if [ "$full_mode" -eq 0 ]; then
-				print_status "Verified image $(basename "$img_path"); bootloader-safe app flash scheduled (mock)"
-			else
-				print_status "Verified image $(basename "$img_path"); full flash scheduled (mock)"
-			fi
+			print_status "Verified image $(basename "$img_path"); bootloader-safe app flash scheduled (mock)"
 			exit 0
 		fi
-		if [ "$full_mode" -eq 0 ] && [ -x "$APPFLASH_BIN" ]; then
-			set -- flash "$img_path"
-			[ "$wipe_data" -eq 1 ] && set -- "$@" --wipe-data
-			[ "$bg_mode" -eq 1 ] && set -- "$@" --background
-			if [ "$bg_mode" -eq 1 ]; then
-				"$APPFLASH_BIN" "$@" >/dev/null 2>&1 || print_err "flash_failed" "App flash failed"
-				print_status "USB storage disconnected; bootloader-safe update started for $(basename "$img_path")"
-			else
-				exec "$APPFLASH_BIN" "$@"
-			fi
+		[ -x "$APPFLASH_BIN" ] || print_err "appflash_missing" "Missing $APPFLASH_BIN; refusing to touch bootloader"
+		set -- flash "$img_path"
+		[ "$wipe_data" -eq 1 ] && set -- "$@" --wipe-data
+		[ "$bg_mode" -eq 1 ] && set -- "$@" --background
+		if [ "$bg_mode" -eq 1 ]; then
+			"$APPFLASH_BIN" "$@" >/dev/null 2>&1 || print_err "flash_failed" "App flash failed"
+			print_status "USB storage disconnected; bootloader-safe update started for $(basename "$img_path")"
 		else
-			[ -x "$SYSUPGRADE_BIN" ] || print_err "sysupgrade_missing" "Missing $SYSUPGRADE_BIN"
-			if [ "$bg_mode" -eq 1 ]; then
-				( sleep 2; "$SYSUPGRADE_BIN" -x "$img_path" >/tmp/usb-sdcard-flash.log 2>&1 ) &
-				print_status "USB storage disconnected; flashing $(basename "$img_path") via sysupgrade"
-			else
-				echo "Disconnecting USB storage & flashing $img_path via $SYSUPGRADE_BIN -x ..."
-				exec "$SYSUPGRADE_BIN" -x "$img_path"
-			fi
+			exec "$APPFLASH_BIN" "$@"
 		fi
 		;;
 

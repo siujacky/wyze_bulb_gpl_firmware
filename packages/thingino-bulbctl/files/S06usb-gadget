@@ -3,7 +3,6 @@
 # Bring up composite USB peripheral gadget on T41NQ DWC2:
 #   - Function 0 (CDC-ACM): Virtual serial console (/dev/ttyGS0 -> Windows COMx)
 #   - Function 1 (Mass Storage): Removable SD card drive controlled by /usr/sbin/usb-sdcard
-# Falls back cleanly to legacy g_serial if ConfigFS is unavailable.
 
 # shellcheck source=/dev/null
 . /etc/init.d/lib-log
@@ -40,7 +39,15 @@ setup_configfs_gadget() {
 	echo 0x01 > "$GADGET_DIR/bDeviceProtocol"
 
 	mkdir -p "$GADGET_DIR/strings/0x409"
-	echo "wyze-bulbcam-t41nq" > "$GADGET_DIR/strings/0x409/serialnumber"
+	usb_ser=""
+	if [ -r /sys/class/net/wlan0/address ]; then
+		usb_ser=$(tr -d ':\r\n' < /sys/class/net/wlan0/address 2>/dev/null || true)
+	fi
+	if [ -z "$usb_ser" ]; then
+		usb_ser=$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9-' || true)
+	fi
+	[ -n "$usb_ser" ] || usb_ser="wyze-bulbcam-t41nq"
+	echo "wyze-${usb_ser}" > "$GADGET_DIR/strings/0x409/serialnumber"
 	echo "Thingino" > "$GADGET_DIR/strings/0x409/manufacturer"
 	echo "Wyze Bulb Cam USB" > "$GADGET_DIR/strings/0x409/product"
 
@@ -70,8 +77,9 @@ setup_configfs_gadget() {
 
 teardown_configfs_gadget() {
 	[ -d "$GADGET_DIR" ] || return 0
-	echo "" > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/file" 2>/dev/null || true
-	echo "" > "$GADGET_DIR/UDC" 2>/dev/null || true
+	# Unbind UDC FIRST so host medium locks cannot return -EBUSY when closing lun.0/file
+	printf '\n' > "$GADGET_DIR/UDC" 2>/dev/null || true
+	printf '\n' > "$GADGET_DIR/functions/mass_storage.usb0/lun.0/file" 2>/dev/null || true
 	rm -f "$GADGET_DIR/configs/c.1/acm.usb0" "$GADGET_DIR/configs/c.1/mass_storage.usb0" 2>/dev/null || true
 	rmdir "$GADGET_DIR/configs/c.1/strings/0x409" "$GADGET_DIR/configs/c.1" 2>/dev/null || true
 	rmdir "$GADGET_DIR/functions/mass_storage.usb0" "$GADGET_DIR/functions/acm.usb0" 2>/dev/null || true
@@ -89,24 +97,17 @@ start() {
 		log -c 240 -e "- USB composite ready (/dev/ttyGS0 + removable mass storage)"
 		return 0
 	fi
-
-	log -c 142 -e "- ConfigFS gadget unavailable, falling back to g_serial"
-	if ! grep -q '^g_serial ' /proc/modules 2>/dev/null; then
-		modprobe g_serial use_acm=1 iManufacturer="Thingino" iProduct="Wyze Bulb Cam Console" 2>/dev/null \
-			|| modprobe g_serial use_acm=1 2>/dev/null || true
-	fi
+	log -c 160 -e "- USB ConfigFS gadget unavailable"
+	return 1
 }
 
 stop() {
 	teardown_configfs_gadget
-	rmmod g_serial 2>/dev/null || true
 }
 
 case "$1" in
-	start) start ;;
-	stop) stop ;;
-	restart) stop; start ;;
+	start) start; exit $? ;;
+	stop) stop; exit $? ;;
+	restart) stop; start; exit $? ;;
 	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
 esac
-
-exit 0

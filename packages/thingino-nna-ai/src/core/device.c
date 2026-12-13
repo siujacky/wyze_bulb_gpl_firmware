@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -166,9 +167,10 @@ int nna_init(void) {
 
     /* T41 has 512 KB total L2+ORAM: 128 KB L2 -> 384 KB ORAM at 0x12620000 */
     g_nna_dev.oram_pbase = ORAM_BASE_ADDR + l2cache_size_val;
-    if (l2cache_size_val <= 0x80000) {
+    if (l2cache_size_val < 0x80000) {
         g_nna_dev.oram_size = 0x80000 - l2cache_size_val;
     } else {
+        g_nna_dev.oram_pbase = ORAM_BASE_ADDR + 0x20000;
         g_nna_dev.oram_size = 0x60000;
     }
 
@@ -369,5 +371,24 @@ uint32_t nna_device_get_nmem_pbase(void) { return g_nna_dev.nmem_pbase; }
 uint32_t nna_device_get_nmem_size(void) { return g_nna_dev.nmem_size; }
 void *nna_device_get_mxu_scratch(void) { return g_nna_dev.mxu_scratch; }
 
-int nna_lock(void) { return NNA_SUCCESS; }
-int nna_unlock(void) { return NNA_SUCCESS; }
+static int g_nna_lock_fd = -1;
+
+int nna_lock(void) {
+    if (g_nna_lock_fd < 0) {
+        g_nna_lock_fd = open("/run/nna.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        if (g_nna_lock_fd < 0) {
+            g_nna_lock_fd = open("/tmp/nna.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        }
+    }
+    if (g_nna_lock_fd >= 0) {
+        while (flock(g_nna_lock_fd, LOCK_EX) < 0 && errno == EINTR) {}
+    }
+    return NNA_SUCCESS;
+}
+
+int nna_unlock(void) {
+    if (g_nna_lock_fd >= 0) {
+        (void)flock(g_nna_lock_fd, LOCK_UN);
+    }
+    return NNA_SUCCESS;
+}

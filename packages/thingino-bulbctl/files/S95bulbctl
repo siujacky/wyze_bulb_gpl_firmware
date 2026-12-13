@@ -8,7 +8,12 @@ DAEMON="/usr/sbin/wyze-bulb-ctl"
 start() {
 	log -c 15 "Initializing Wyze Bulb Cam lighting & GPIO defaults"
 	mkdir -p /run/wyze-bulb
-	"$DAEMON" init >/dev/null 2>&1 || true
+	if [ ! -f /run/wyze-bulb/state.json ]; then
+		"$DAEMON" init >/dev/null 2>&1 || true
+	elif grep -q '"front_led":"auto"' /run/wyze-bulb/state.json 2>/dev/null; then
+		# Re-evaluate auto status LED now that Wi-Fi has finished bringing up wlan0
+		"$DAEMON" led auto >/dev/null 2>&1 || true
+	fi
 	if [ -x /usr/sbin/usb-sdcard ]; then
 		/usr/sbin/usb-sdcard apply >/dev/null 2>&1 || true
 	fi

@@ -47,22 +47,22 @@
  * Encoding: 0x70000000 | (rt << 16) | (xr << 6) | 0x2F
  * For xr0: add 0x400 (bit 10 set)
  */
-#define S32I2M_XR0(val) \
-    __asm__ __volatile__(".word 0x7008042f" :: "r"(val))
-#define S32I2M_XR1(val) \
-    __asm__ __volatile__(".word 0x7008006f" :: "r"(val))
-#define S32I2M_XR2(val) \
-    __asm__ __volatile__(".word 0x700800af" :: "r"(val))
-#define S32I2M_XR3(val) \
-    __asm__ __volatile__(".word 0x700800ef" :: "r"(val))
-#define S32I2M_XR4(val) \
-    __asm__ __volatile__(".word 0x7008012f" :: "r"(val))
-#define S32I2M_XR5(val) \
-    __asm__ __volatile__(".word 0x7008016f" :: "r"(val))
-#define S32I2M_XR6(val) \
-    __asm__ __volatile__(".word 0x700801af" :: "r"(val))
-#define S32I2M_XR7(val) \
-    __asm__ __volatile__(".word 0x700801ef" :: "r"(val))
+#define S32I2M_XR0(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x7008042f" :: "r"(__v)); } while (0)
+#define S32I2M_XR1(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x7008006f" :: "r"(__v)); } while (0)
+#define S32I2M_XR2(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x700800af" :: "r"(__v)); } while (0)
+#define S32I2M_XR3(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x700800ef" :: "r"(__v)); } while (0)
+#define S32I2M_XR4(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x7008012f" :: "r"(__v)); } while (0)
+#define S32I2M_XR5(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x7008016f" :: "r"(__v)); } while (0)
+#define S32I2M_XR6(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x700801af" :: "r"(__v)); } while (0)
+#define S32I2M_XR7(val) do { register unsigned int __v __asm__("t0") = (unsigned int)(val); \
+    __asm__ __volatile__(".word 0x700801ef" :: "r"(__v)); } while (0)
 
 /*
  * S32M2I - Move from XR register to GPR

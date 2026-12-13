@@ -16,19 +16,50 @@ if [ -z "$dest" ] || [ -z "$exp_sz" ] || [ -z "$exp_sha" ]; then
 	exit 1
 fi
 
-case "$dest" in
-	*..* | /dev/* | /proc/* | /sys/*)
-		echo "USB_RECV_ERR unsafe_path"
+case "$exp_sz" in
+	''|*[!0-9]*)
+		echo "USB_RECV_ERR invalid_size"
 		exit 1
 		;;
 esac
 
-mkdir -p "$(dirname "$dest")"
+case "$dest" in
+	*..* | *//* | *[!A-Za-z0-9._/-]*)
+		echo "USB_RECV_ERR unsafe_path"
+		exit 1
+		;;
+	/tmp/* | /mnt/mmcblk0p1/* | /etc/models/*)
+		;;
+	*)
+		echo "USB_RECV_ERR unsafe_path"
+		exit 1
+		;;
+esac
+if [ -L "$dest" ]; then
+	echo "USB_RECV_ERR unsafe_symlink"
+	exit 1
+fi
+
+dst_dir="$(dirname "$dest")"
+mkdir -p "$dst_dir"
+need_kb=$(( (exp_sz + 1023) / 1024 + 512 ))
+avail_kb=$(df -k "$dst_dir" 2>/dev/null | awk 'NR>1 && NF>=4 { a=$(NF-2) } END { print a }')
+case "$avail_kb" in
+	''|*[!0-9]*) ;;
+	*)
+		if [ "$avail_kb" -lt "$need_kb" ]; then
+			echo "USB_RECV_ERR insufficient_space need_kb=$need_kb avail_kb=$avail_kb"
+			exit 1
+		fi
+		;;
+esac
+
 tmp="${dest}.recv.$$"
 rm -f "$tmp"
+trap 'rm -f "$tmp"' HUP INT TERM
 
 echo "USB_RECV_READY"
-awk '/^END_USB_RECV$/ { exit } { print }' | base64 -d > "$tmp" 2>/dev/null
+awk '{ sub(/\r$/, ""); if ($0 == "END_USB_RECV") exit; print }' | base64 -d > "$tmp" 2>/dev/null
 rc=$?
 if [ "$rc" -ne 0 ] || [ ! -f "$tmp" ]; then
 	rm -f "$tmp"

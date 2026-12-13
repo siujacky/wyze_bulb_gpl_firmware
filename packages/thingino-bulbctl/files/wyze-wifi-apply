@@ -24,13 +24,43 @@ WLANAP_FLAG="${ROOT}/run/wlan_ap_mode"
 WPA_CLI_BIN="${WYZE_WPA_CLI_BIN:-/usr/sbin/wpa_cli}"
 
 json_esc() {
-	printf '%s' "$1" | awk '{
-		gsub(/\\/, "\\\\");
-		gsub(/"/, "\\\"");
-		gsub(/\r/, "");
-		gsub(/\t/, "\\t");
-		printf "%s", (NR>1 ? "\\n" : "") $0;
+	printf '%s' "$1" | awk 'BEGIN {
+		bs = sprintf("%c", 92); qt = sprintf("%c", 34)
+		for (k = 1; k < 32; k++) ctrl[sprintf("%c", k)] = sprintf("%su%04x", bs, k)
+		ctrl[sprintf("%c", 8)]  = bs "b"
+		ctrl[sprintf("%c", 9)]  = bs "t"
+		ctrl[sprintf("%c", 12)] = bs "f"
+		ctrl[sprintf("%c", 13)] = bs "r"
+		first = 1
+	}
+	{
+		if (!first) printf "%sn", bs
+		first = 0
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			if (c == bs) printf "%s%s", bs, bs
+			else if (c == qt) printf "%s%s", bs, qt
+			else if (c in ctrl) printf "%s", ctrl[c]
+			else printf "%s", c
+		}
 	}'
+}
+
+has_cntrl() {
+	printf '%sX' "$1" | awk 'BEGIN {
+		for (i = 1; i < 32; i++) bad[sprintf("%c", i)] = 1
+		bad[sprintf("%c", 127)] = 1
+		rc = 1
+	}
+	{
+		if (NR > 1) { rc = 0; exit }
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			if (substr($0, i, 1) in bad) { rc = 0; exit }
+		}
+	}
+	END { exit rc }'
 }
 
 print_err() {
@@ -57,7 +87,7 @@ conf_set() {
 	else
 		: > "$tmp"
 	fi
-	printf '%s=%s\n' "$key" "$clean_val" >> "$tmp"
+	printf '%s=%s\n' "$key" "$clean_val" >> "$tmp" || { rm -f "$tmp"; return 1; }
 	mv -f "$tmp" "$file"
 }
 
@@ -79,18 +109,34 @@ parse_wpa_scan_table() {
 	# Input: wpa_cli scan_results format (bssid \t freq \t signal \t flags \t ssid)
 	# Deduplicates by SSID keeping strongest RSSI and sorts descending by RSSI.
 	awk -F'\t' '
-	function unesc(s,   out,i,ch,hx,d,h1,h2) {
+	BEGIN {
+		bs = sprintf("%c", 92); qt = sprintf("%c", 34)
+		for (k = 1; k < 32; k++) ctrl[sprintf("%c", k)] = sprintf("%su%04x", bs, k)
+		ctrl[sprintf("%c", 8)]  = bs "b"
+		ctrl[sprintf("%c", 9)]  = bs "t"
+		ctrl[sprintf("%c", 12)] = bs "f"
+		ctrl[sprintf("%c", 13)] = bs "r"
+	}
+	function unesc(s,   out,i,ch,nxt,hx,d,h1,h2) {
 		out = ""
 		for (i = 1; i <= length(s); i++) {
 			ch = substr(s, i, 1)
-			if (ch == "\\" && substr(s, i+1, 1) == "x" && i+3 <= length(s)) {
-				hx = tolower(substr(s, i+2, 2))
-				if (hx ~ /^[0-9a-f][0-9a-f]$/) {
-					h1 = index("0123456789abcdef", substr(hx, 1, 1)) - 1
-					h2 = index("0123456789abcdef", substr(hx, 2, 1)) - 1
-					d = h1 * 16 + h2
-					if (d >= 32 && d <= 126) out = out sprintf("%c", d)
-					i += 3
+			if (ch == bs && i < length(s)) {
+				nxt = substr(s, i+1, 1)
+				if (nxt == "x" && i+3 <= length(s)) {
+					hx = tolower(substr(s, i+2, 2))
+					if (hx ~ /^[0-9a-f][0-9a-f]$/) {
+						h1 = index("0123456789abcdef", substr(hx, 1, 1)) - 1
+						h2 = index("0123456789abcdef", substr(hx, 2, 1)) - 1
+						d = h1 * 16 + h2
+						# Preserve ASCII printable and UTF-8 bytes 0x80..0xFF
+						if (d >= 32 && d != 127) out = out sprintf("%c", d)
+						i += 3
+						continue
+					}
+				} else if (nxt == bs || nxt == qt) {
+					out = out nxt
+					i += 1
 					continue
 				}
 			}
@@ -98,11 +144,16 @@ parse_wpa_scan_table() {
 		}
 		return out
 	}
-	function jesc(s) {
-		gsub(/\\/, "\\\\", s)
-		gsub(/"/, "\\\"", s)
-		gsub(/\r/, "", s)
-		return s
+	function jesc(s,   out,i,c) {
+		out = ""
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			if (c == bs) out = out bs bs
+			else if (c == qt) out = out bs qt
+			else if (c in ctrl) out = out ctrl[c]
+			else out = out c
+		}
+		return out
 	}
 	function sec_from_flags(fl) {
 		if (fl ~ /SAE/) return "WPA3"
@@ -147,11 +198,24 @@ parse_wpa_scan_table() {
 
 parse_iwlist_scan() {
 	awk '
-	function jesc(s) {
-		gsub(/\\/, "\\\\", s)
-		gsub(/"/, "\\\"", s)
-		gsub(/\r/, "", s)
-		return s
+	BEGIN {
+		bs = sprintf("%c", 92); qt = sprintf("%c", 34)
+		for (k = 1; k < 32; k++) ctrl[sprintf("%c", k)] = sprintf("%su%04x", bs, k)
+		ctrl[sprintf("%c", 8)]  = bs "b"
+		ctrl[sprintf("%c", 9)]  = bs "t"
+		ctrl[sprintf("%c", 12)] = bs "f"
+		ctrl[sprintf("%c", 13)] = bs "r"
+	}
+	function jesc(s,   out,i,c) {
+		out = ""
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			if (c == bs) out = out bs bs
+			else if (c == qt) out = out bs qt
+			else if (c in ctrl) out = out ctrl[c]
+			else out = out c
+		}
+		return out
 	}
 	/Cell [0-9]+ -/ {
 		if (ssid != "" && (!(ssid in best) || rssi > best[ssid])) {
@@ -170,16 +234,25 @@ parse_iwlist_scan() {
 	/ESSID:"/ {
 		s = $0
 		sub(/^.*ESSID:"/, "", s)
-		sub(/".*$/, "", s)
+		sub(/"[[:space:]]*$/, "", s)
 		ssid = s
 	}
 	END {
 		if (ssid != "" && (!(ssid in best) || rssi > best[ssid])) {
 			best[ssid] = rssi; best_sec[ssid] = sec
 		}
-		c = 0
-		for (s in best) {
-			printf "%s{\"ssid\":\"%s\",\"rssi\":%d,\"security\":\"%s\"}", (c++ ? "," : ""), jesc(s), best[s], best_sec[s]
+		n = 0
+		for (s in best) { n++; ks[n] = s }
+		for (i = 1; i <= n; i++) {
+			for (j = i + 1; j <= n; j++) {
+				if (best[ks[j]] > best[ks[i]]) {
+					t = ks[i]; ks[i] = ks[j]; ks[j] = t
+				}
+			}
+		}
+		for (i = 1; i <= n; i++) {
+			s = ks[i]
+			printf "%s{\"ssid\":\"%s\",\"rssi\":%d,\"security\":\"%s\"}", (i > 1 ? "," : ""), jesc(s), best[s], best_sec[s]
 		}
 	}'
 }
@@ -203,15 +276,23 @@ do_scan() {
 			lock="${ROOT}/tmp/wpa_scan.lock"
 			mkdir -p "$(dirname "$lock")"
 			if [ -z "$ROOT" ]; then
-				"$WPA_CLI_BIN" -p /run/wpa_supplicant -i wlan0 scan >/dev/null 2>&1 || true
-				i=0
-				while [ "$i" -lt 4 ]; do
-					raw=$("$WPA_CLI_BIN" -p /run/wpa_supplicant -i wlan0 scan_results 2>/dev/null)
-					cnt=$(printf '%s\n' "$raw" | awk 'NR > 1 && NF >= 5 { c++ } END { print c+0 }')
-					[ "$cnt" -gt 0 ] && break
-					sleep 1
-					i=$((i + 1))
-				done
+				_scan_cmd='
+					"$1" -p /run/wpa_supplicant -i wlan0 scan >/dev/null 2>&1 || true
+					sleep 2
+					i=0
+					while [ "$i" -lt 4 ]; do
+						r=$("$1" -p /run/wpa_supplicant -i wlan0 scan_results 2>/dev/null)
+						c=$(printf "%s\n" "$r" | awk "NR > 1 && NF >= 5 { c++ } END { print c+0 }")
+						[ "$c" -gt 0 ] && { printf "%s\n" "$r"; break; }
+						sleep 1
+						i=$((i + 1))
+					done
+				'
+				if command -v flock >/dev/null 2>&1; then
+					raw=$(flock -w 12 "$lock" sh -c "$_scan_cmd" _ "$WPA_CLI_BIN" 2>/dev/null || true)
+				else
+					raw=$(sh -c "$_scan_cmd" _ "$WPA_CLI_BIN" 2>/dev/null || true)
+				fi
 			else
 				raw=$("$WPA_CLI_BIN" -p /run/wpa_supplicant -i wlan0 scan_results 2>/dev/null || true)
 			fi
@@ -310,12 +391,14 @@ validate_ssid_and_pass() {
 	ssid="$1"
 	pass="$2"
 	[ -n "$ssid" ] || print_err "ssid_required" "Wi-Fi network name (SSID) is required"
-	[ "${#ssid}" -le 32 ] || print_err "ssid_too_long" "SSID must be 32 characters or fewer"
+	ssid_bytes=$(printf '%s' "$ssid" | wc -c | tr -d ' \t\r\n')
+	[ "${ssid_bytes:-0}" -le 32 ] || print_err "ssid_too_long" "SSID must be 32 bytes or fewer"
 	# Reject control characters, quotes, or backslashes that could corrupt wpa_supplicant.conf
-	if printf '%s' "$ssid" | grep -q '["\\]'; then
-		print_err "invalid_ssid_chars" "SSID cannot contain double-quotes or backslashes"
+	if has_cntrl "$ssid" || printf '%s' "$ssid" | grep -q '["\\]'; then
+		print_err "invalid_ssid_chars" "SSID cannot contain control characters, double-quotes, or backslashes"
 	fi
 	if [ -n "$pass" ]; then
+		has_cntrl "$pass" && print_err "invalid_passphrase_chars" "Passphrase cannot contain control characters"
 		if printf '%s' "$pass" | grep -qE '^[0-9a-fA-F]{64}$'; then
 			: # valid raw 64-hex PSK
 		elif [ "${#pass}" -lt 8 ] || [ "${#pass}" -gt 63 ]; then
@@ -324,15 +407,26 @@ validate_ssid_and_pass() {
 	fi
 }
 
+wpa_quote_escape() {
+	printf '%s' "$1" | awk 'BEGIN { bs = sprintf("%c", 92); qt = sprintf("%c", 34) }
+	{
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			if (c == bs || c == qt) printf "%s%s", bs, c
+			else printf "%s", c
+		}
+	}'
+}
+
 write_wpa_conf() {
 	ssid="$1"
 	pass="$2"
 	mkdir -p "$(dirname "$WPA_CONF")"
-	umask 077
 	tmp="${WPA_CONF}.tmp.$$"
 
 	if [ -z "$pass" ]; then
-		cat > "$tmp" <<EOF
+		( umask 077; cat > "$tmp" <<EOF
 # created by wyze-wifi-apply
 ctrl_interface=/run/wpa_supplicant
 update_config=1
@@ -344,23 +438,16 @@ network={
 	scan_ssid=1
 }
 EOF
+		) || { rm -f "$tmp"; print_err "wpa_write_failed" "Failed writing wpa_supplicant.conf"; }
 	else
-		psk=""
 		if printf '%s' "$pass" | grep -qE '^[0-9a-fA-F]{64}$'; then
-			psk="$pass"
-		elif command -v wpa_passphrase >/dev/null 2>&1; then
-			psk=$(wpa_passphrase "$ssid" "$pass" 2>/dev/null | awk -F= '/^[[:space:]]*psk=[^"]*$/{print $2; exit}')
-			[ -n "$psk" ] || { rm -f "$tmp"; print_err "psk_derive_failed" "Failed to derive WPA PSK from passphrase"; }
+			psk_line="psk=$pass"
 		else
-			# Fallback for host mock tests without wpa_passphrase installed
-			if [ -n "$ROOT" ]; then
-				psk="0000000000000000000000000000000000000000000000000000000000000000"
-			else
-				rm -f "$tmp"
-				print_err "wpa_passphrase_missing" "wpa_passphrase utility not found"
-			fi
+			# Quoted passphrase supports both WPA2-PSK and WPA3-SAE seamlessly in wpa_supplicant
+			esc_pass=$(wpa_quote_escape "$pass")
+			psk_line="psk=\"$esc_pass\""
 		fi
-		cat > "$tmp" <<EOF
+		( umask 077; cat > "$tmp" <<EOF
 # created by wyze-wifi-apply
 ctrl_interface=/run/wpa_supplicant
 update_config=1
@@ -368,14 +455,16 @@ ap_scan=1
 
 network={
 	ssid="$ssid"
-	psk=$psk
+	$psk_line
 	scan_ssid=1
 	bgscan="simple:30:-70:3600"
 }
 EOF
+		) || { rm -f "$tmp"; print_err "wpa_write_failed" "Failed writing wpa_supplicant.conf"; }
 	fi
-	mv -f "$tmp" "$WPA_CONF"
-	rm -f "${ROOT}/overlay/etc/wpa_supplicant.preset_fallback" 2>/dev/null || true
+	chmod 0600 "$tmp" 2>/dev/null || true
+	mv -f "$tmp" "$WPA_CONF" || { rm -f "$tmp"; print_err "wpa_write_failed" "Failed replacing wpa_supplicant.conf"; }
+	rm -f "${ROOT}/etc/wpa_supplicant.preset_fallback" 2>/dev/null || true
 }
 
 apply_wifi_live() {
@@ -385,15 +474,24 @@ apply_wifi_live() {
 	conf_set "$STATUS_FILE" "state" "connecting"
 	conf_set "$STATUS_FILE" "error" ""
 
-	# 1. Tear down ALL portal / AP / old client daemons cleanly regardless of current mode
+	# 1. Tear down ALL portal / AP / old client daemons & interface BEFORE bringing up STA
+	ifdown wlan0 >/dev/null 2>&1 || true
 	start-stop-daemon -K -q -x /usr/sbin/hostapd 2>/dev/null || killall hostapd 2>/dev/null || true
 	start-stop-daemon -K -q -x /sbin/udhcpd 2>/dev/null || killall udhcpd 2>/dev/null || true
 	start-stop-daemon -K -q -x /sbin/dnsd 2>/dev/null || killall dnsd 2>/dev/null || true
 	start-stop-daemon -K -q -x /usr/sbin/wpa_supplicant 2>/dev/null || killall wpa_supplicant 2>/dev/null || true
-	if [ -f /var/run/udhcpc.wlan0.pid ]; then
-		kill "$(cat /var/run/udhcpc.wlan0.pid 2>/dev/null)" 2>/dev/null || true
-		rm -f /var/run/udhcpc.wlan0.pid
-	fi
+	_w=0
+	while pgrep -x wpa_supplicant >/dev/null 2>&1 && [ "$_w" -lt 6 ]; do
+		[ "$_w" -eq 4 ] && killall -9 wpa_supplicant 2>/dev/null || true
+		usleep 500000 2>/dev/null || sleep 1
+		_w=$((_w + 1))
+	done
+	for _pf in /var/run/udhcpc.wlan0.pid /var/run/odhcp6c_wlan0.pid; do
+		if [ -f "$_pf" ]; then
+			kill "$(cat "$_pf" 2>/dev/null)" 2>/dev/null || true
+			rm -f "$_pf"
+		fi
+	done
 	rm -f /run/portal_mode /run/wlan_ap_mode /run/hostapd.portal.conf /run/hostapd.portal.pid /run/wpa_supplicant.portal.conf
 	rm -rf /run/wpa_supplicant
 
@@ -415,7 +513,7 @@ apply_wifi_live() {
 	# 2. Start wpa_supplicant in client mode
 	/etc/init.d/S38wpa_supplicant start >/tmp/wyze-wifi-apply.log 2>&1 || true
 
-	# 3. Wait up to 15s for WPA association before/during DHCP
+	# 3. Wait up to 15s for WPA association before bringing up IPv4
 	i=0
 	while [ "$i" -lt 15 ]; do
 		ws=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p' | head -n 1)
@@ -425,8 +523,7 @@ apply_wifi_live() {
 	done
 	command -v iwconfig >/dev/null 2>&1 && iwconfig wlan0 power off >/dev/null 2>&1 || true
 
-	# 4. Bring up IPv4 (DHCP or static) on wlan0
-	ifdown wlan0 >/dev/null 2>&1 || true
+	# 4. Bring up IPv4 (DHCP or static) on wlan0 (ifdown already ran in Step 1)
 	ifup wlan0 >>/tmp/wyze-wifi-apply.log 2>&1 || true
 
 	# 5. Restart web server (critical when leaving 172.16.0.1 portal binding!), mDNS, NTP
@@ -448,36 +545,81 @@ apply_wifi_live() {
 
 	ws=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p' | head -n 1)
 	if [ "$ws" = "COMPLETED" ] && [ -n "$ip_now" ]; then
+		ip route replace 224.0.0.0/4 dev wlan0 2>/dev/null || true
 		conf_set "$STATUS_FILE" "state" "connected"
 		conf_set "$STATUS_FILE" "error" ""
+		# Start ONVIF WS-Discovery & Notify once wlan0 has a live IPv4 address
+		if [ ! -f /etc/wyze-onvif-disabled ]; then
+			if [ "$(conf_get /etc/wyze-bulb-ui.conf onvif_discovery 1)" = "1" ] && [ -x /etc/init.d/S96onvif_discovery ]; then
+				/etc/init.d/S96onvif_discovery restart >/dev/null 2>&1 || true
+			fi
+			if [ "$(conf_get /etc/wyze-bulb-ui.conf onvif_events 1)" = "1" ] && [ -x /etc/init.d/S97onvif_notify ]; then
+				/etc/init.d/S97onvif_notify restart >/dev/null 2>&1 || true
+			fi
+		fi
 	elif [ "$ws" = "COMPLETED" ]; then
 		conf_set "$STATUS_FILE" "state" "no_ip"
 		conf_set "$STATUS_FILE" "error" "Associated with $target_ssid but DHCP did not assign IPv4"
 	else
 		conf_set "$STATUS_FILE" "state" "failed"
 		conf_set "$STATUS_FILE" "error" "Could not connect to $target_ssid (state=${ws:-DOWN}; check password or 2.4 GHz signal)"
+		# Roll back to Setup AP if first-boot portal provisioning failed so user is never locked out
+		if [ "$was_portal" = "1" ]; then
+			/etc/init.d/S38wpa_supplicant stop >/dev/null 2>&1 || true
+			rm -f "$WIFI_CONF" 2>/dev/null || true
+			if command -v jct >/dev/null 2>&1 && [ -f "$THINGINO_JSON" ]; then
+				jct "$THINGINO_JSON" set wlan.ssid "" >/dev/null 2>&1 || true
+			fi
+			( umask 077; cat > "$WPA_CONF" <<'EOF'
+ctrl_interface=/var/run/wpa_supplicant
+ap_scan=1
+
+network={
+  key_mgmt=NONE
+}
+EOF
+			)
+			/etc/init.d/S38wpa_supplicant start >>/tmp/wyze-wifi-apply.log 2>&1 || true
+			/etc/init.d/S60uhttpd restart >>/tmp/wyze-wifi-apply.log 2>&1 || true
+		fi
+	fi
+	# Sync front status LED (Blue when STA connected, Red/Yellow in Setup AP or offline)
+	if [ -x /usr/sbin/wyze-bulb-ctl ]; then
+		/usr/sbin/wyze-bulb-ctl led auto >/dev/null 2>&1 || true
 	fi
 }
 
 do_connect() {
-	ssid="${1:-}"
-	pass="${2:-}"
 	bg=0
+	ssid=""
+	pass=""
+	pos=0
 	for a in "$@"; do
-		[ "$a" = "--background" ] && bg=1
+		if [ "$a" = "--background" ]; then
+			bg=1
+			continue
+		fi
+		pos=$((pos + 1))
+		if [ "$pos" -eq 1 ]; then
+			ssid="$a"
+		elif [ "$pos" -eq 2 ]; then
+			pass="$a"
+		fi
 	done
-	# If only 2 args and $2 is --background, pass is empty (open network)
-	[ "$pass" = "--background" ] && pass=""
 
 	validate_ssid_and_pass "$ssid" "$pass"
 	write_wpa_conf "$ssid" "$pass"
 
-	umask 077
-	conf_set "$WIFI_CONF" "ssid" "$ssid"
-	conf_set "$WIFI_CONF" "pass_set" "$([ -n "$pass" ] && echo 1 || echo 0)"
+	(
+		umask 077
+		conf_set "$WIFI_CONF" "ssid" "$ssid"
+		conf_set "$WIFI_CONF" "pass_set" "$([ -n "$pass" ] && echo 1 || echo 0)"
+	)
+	chmod 0600 "$WIFI_CONF" 2>/dev/null || true
 	if [ -z "$ROOT" ] && command -v jct >/dev/null 2>&1 && [ -f "$THINGINO_JSON" ]; then
 		jct "$THINGINO_JSON" set wlan.ssid "$ssid" >/dev/null 2>&1 || true
-		jct "$THINGINO_JSON" set wlan.pass "$pass" >/dev/null 2>&1 || true
+		# Never persist plaintext Wi-Fi passphrase in world-readable /etc/thingino.json
+		jct "$THINGINO_JSON" set wlan.pass "" >/dev/null 2>&1 || true
 	fi
 	sync 2>/dev/null || true
 
@@ -503,21 +645,8 @@ do_connect() {
 		"$(json_esc "$ssid")" "$([ "$was_portal" = "1" ] && echo true || echo false)" "$(json_esc "$hn")" "$(json_esc "$ssid")"
 }
 
-do_apply_ip() {
-	dhcp="${1:-1}"
-	ip="${2:-}"
-	mask="${3:-255.255.255.0}"
-	gw="${4:-}"
-	dns="${5:-}"
-
-	[ "$dhcp" = "0" ] || [ "$dhcp" = "false" ] && dhcp="0" || dhcp="1"
-	if [ "$dhcp" = "0" ]; then
-		valid_ipv4 "$ip" || print_err "invalid_ip" "Static IPv4 address is invalid"
-		valid_ipv4 "$mask" || print_err "invalid_netmask" "Netmask is invalid"
-		[ -z "$gw" ] || valid_ipv4 "$gw" || print_err "invalid_gateway" "Gateway IPv4 is invalid"
-	fi
-	[ -z "$dns" ] || valid_ipv4 "$dns" || print_err "invalid_dns" "DNS server IPv4 is invalid"
-
+write_wlan_if_files() {
+	dhcp="$1"; ip="$2"; mask="$3"; gw="$4"; dns="$5"
 	mkdir -p "$(dirname "$WLAN_IF_FILE")" "$(dirname "$RESOLV_DEF")"
 	if [ "$dhcp" = "1" ]; then
 		cat > "$WLAN_IF_FILE" <<'EOF'
@@ -542,13 +671,63 @@ EOF
 		: > "$RESOLV_DEF"
 	fi
 	sync 2>/dev/null || true
+}
+
+apply_ip_live() {
+	dhcp="$1"; ip="$2"; mask="$3"; gw="$4"; dns="$5"
+	sleep 1
+	# Tear down old interface + DHCP clients BEFORE rewriting /etc/network/interfaces.d/wlan0
+	ifdown wlan0 >/dev/null 2>&1 || true
+	for _pf in /var/run/udhcpc.wlan0.pid /var/run/odhcp6c_wlan0.pid; do
+		if [ -f "$_pf" ]; then
+			kill "$(cat "$_pf" 2>/dev/null)" 2>/dev/null || true
+			rm -f "$_pf"
+		fi
+	done
+	pkill -f 'udhcpc.*wlan0' 2>/dev/null || true
+	pkill -f 'odhcp6c.*wlan0' 2>/dev/null || true
+	write_wlan_if_files "$dhcp" "$ip" "$mask" "$gw" "$dns"
+	ifup wlan0 >/dev/null 2>&1 || true
+	if [ "$dhcp" = "0" ]; then
+		if [ -n "$dns" ]; then
+			printf 'nameserver %s\n' "$dns" > /tmp/resolv.conf 2>/dev/null || true
+		else
+			: > /tmp/resolv.conf 2>/dev/null || true
+		fi
+	elif [ -s "$RESOLV_DEF" ] && [ -x /etc/init.d/S05dns ]; then
+		/etc/init.d/S05dns restart >/dev/null 2>&1 || true
+	fi
+	ip route replace 224.0.0.0/4 dev wlan0 2>/dev/null || true
+	[ -x /etc/init.d/S50mdnsd ] && /etc/init.d/S50mdnsd restart >/dev/null 2>&1 || true
+	if [ ! -f /etc/wyze-onvif-disabled ] && [ "$(conf_get /etc/wyze-bulb-ui.conf onvif_discovery 1)" = "1" ] && [ -x /etc/init.d/S96onvif_discovery ]; then
+		/etc/init.d/S96onvif_discovery restart >/dev/null 2>&1 || true
+	fi
+}
+
+do_apply_ip() {
+	dhcp="${1:-1}"
+	ip="${2:-}"
+	mask="${3:-255.255.255.0}"
+	gw="${4:-}"
+	dns="${5:-}"
+
+	[ "$dhcp" = "0" ] || [ "$dhcp" = "false" ] && dhcp="0" || dhcp="1"
+	if [ "$dhcp" = "0" ]; then
+		valid_ipv4 "$ip" || print_err "invalid_ip" "Static IPv4 address is invalid"
+		valid_ipv4 "$mask" || print_err "invalid_netmask" "Netmask is invalid"
+		[ -z "$gw" ] || valid_ipv4 "$gw" || print_err "invalid_gateway" "Gateway IPv4 is invalid"
+	fi
+	[ -z "$dns" ] || valid_ipv4 "$dns" || print_err "invalid_dns" "DNS server IPv4 is invalid"
 
 	if [ -z "$ROOT" ] && [ ! -f "$PORTAL_FLAG" ] && [ ! -f "$WLANAP_FLAG" ]; then
+		# Defer rewriting wlan0 until after ifdown/udhcpc teardown inside __apply-ip-live
 		if command -v setsid >/dev/null 2>&1; then
-			setsid sh -c 'sleep 1; ifdown wlan0 >/dev/null 2>&1 || true; ifup wlan0 >/dev/null 2>&1 || true; [ -s /etc/default/resolv.conf ] && /etc/init.d/S05dns restart >/dev/null 2>&1 || true' </dev/null >/dev/null 2>&1 &
+			setsid "$0" __apply-ip-live "$dhcp" "$ip" "$mask" "$gw" "$dns" </dev/null >/dev/null 2>&1 &
 		else
-			( sleep 1; ifdown wlan0 >/dev/null 2>&1 || true; ifup wlan0 >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+			( "$0" __apply-ip-live "$dhcp" "$ip" "$mask" "$gw" "$dns" ) </dev/null >/dev/null 2>&1 &
 		fi
+	else
+		write_wlan_if_files "$dhcp" "$ip" "$mask" "$gw" "$dns"
 	fi
 	printf '{"ok":true,"dhcp":%s,"msg":"Network settings applied"}\n' "$([ "$dhcp" = "1" ] && echo true || echo false)"
 }
@@ -561,7 +740,22 @@ case "$cmd" in
 	scan) do_scan ;;
 	connect) do_connect "$@" ;;
 	apply-ip) do_apply_ip "$@" ;;
-	__apply-live) apply_wifi_live "${1:-}" "${2:-0}" ;;
+	__apply-live)
+		if [ -z "$ROOT" ] && command -v flock >/dev/null 2>&1; then
+			flock -w 45 /tmp/wyze-wifi-live.lock "$0" __apply-live-locked "${1:-}" "${2:-0}"
+		else
+			apply_wifi_live "${1:-}" "${2:-0}"
+		fi
+		;;
+	__apply-live-locked) apply_wifi_live "${1:-}" "${2:-0}" ;;
+	__apply-ip-live)
+		if [ -z "$ROOT" ] && command -v flock >/dev/null 2>&1; then
+			flock -w 30 /tmp/wyze-ip-live.lock "$0" __apply-ip-live-locked "${1:-1}" "${2:-}" "${3:-255.255.255.0}" "${4:-}" "${5:-}"
+		else
+			apply_ip_live "${1:-1}" "${2:-}" "${3:-255.255.255.0}" "${4:-}" "${5:-}"
+		fi
+		;;
+	__apply-ip-live-locked) apply_ip_live "${1:-1}" "${2:-}" "${3:-255.255.255.0}" "${4:-}" "${5:-}" ;;
 	-h|--help|help)
 		cat <<'EOF'
 Usage: wyze-wifi-apply <command> [args]

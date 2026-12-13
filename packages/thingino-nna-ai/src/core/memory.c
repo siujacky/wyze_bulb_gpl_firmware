@@ -8,10 +8,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __mips__
+#include <sys/cachectl.h>
+#endif
 
 #include "nna.h"
 #include "nna_memory.h"
@@ -71,14 +75,19 @@ void *nna_memalign(size_t alignment, size_t size) {
     }
 
     if (alignment < NNA_ALIGNMENT) alignment = NNA_ALIGNMENT;
+    /* Reject non-power-of-two alignments or size_t overflow */
+    if ((alignment & (alignment - 1U)) != 0 || size > SIZE_MAX - alignment) {
+        return NULL;
+    }
     size_t req = align_up(size, alignment);
     uint8_t *base = (uint8_t *)nna_device_get_nmem_pool();
 
     for (int i = 0; i < g_num_blocks; i++) {
         if (g_blocks[i].in_use) continue;
+        if (g_blocks[i].offset > SIZE_MAX - alignment) continue;
         size_t aligned_off = align_up(g_blocks[i].offset, alignment);
         size_t pad = aligned_off - g_blocks[i].offset;
-        if (g_blocks[i].size < pad + req) continue;
+        if (pad > g_blocks[i].size || req > g_blocks[i].size - pad) continue;
 
         /* Split leading pad if non-zero and slots allow */
         if (pad > 0 && g_num_blocks + 1 < MAX_POOL_BLOCKS) {
@@ -188,11 +197,13 @@ static int oram_init(void) {
 }
 
 void *nna_oram_malloc(size_t size) {
+    if (size == 0 || size > SIZE_MAX - NNA_ALIGNMENT) return NULL;
     if (oram_init() != 0) return NULL;
-    size_t aligned_size = align_up(size, NNA_ALIGNMENT);
-    if (g_oram.used + aligned_size > g_oram.total) return NULL;
     uint8_t *oram = (uint8_t *)nna_device_get_oram();
-    void *ptr = oram ? (void *)(oram + g_oram.used) : (void *)(uintptr_t)(g_oram.used + 1U);
+    if (!oram) return NULL;
+    size_t aligned_size = align_up(size, NNA_ALIGNMENT);
+    if (aligned_size > g_oram.total || g_oram.used > g_oram.total - aligned_size) return NULL;
+    void *ptr = (void *)(oram + g_oram.used);
     g_oram.used += aligned_size;
     return ptr;
 }
@@ -211,9 +222,14 @@ int nna_oram_get_stats(size_t *total, size_t *used, size_t *free_out) {
 
 void nna_cache_flush(void *ptr, size_t size) {
 #ifdef __mips__
-    extern int cacheflush(char *addr, int nbytes, int cache);
-    if (ptr && size > 0) {
-        cacheflush((char *)ptr, (int)size, 1 /* DCACHE */);
+    if (!ptr || size == 0) return;
+    char *p = (char *)ptr;
+    size_t rem = size;
+    while (rem > 0) {
+        int chunk = (rem > (size_t)INT_MAX) ? INT_MAX : (int)rem;
+        (void)cacheflush(p, chunk, DCACHE);
+        p += chunk;
+        rem -= (size_t)chunk;
     }
 #else
     (void)ptr;

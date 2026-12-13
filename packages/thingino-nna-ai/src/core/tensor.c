@@ -2,6 +2,7 @@
  * thingino-accel - Tensor implementation
  */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,11 +25,15 @@ static size_t dtype_size(nna_dtype_t dtype) {
     }
 }
 
-/* Calculate total number of elements */
+/* Calculate total number of elements (returns 0 on invalid dims or overflow) */
 static size_t shape_numel(const nna_shape_t *shape) {
+    if (!shape || shape->ndim <= 0 || shape->ndim > 4) return 0;
     size_t numel = 1;
     for (int i = 0; i < shape->ndim; i++) {
-        numel *= shape->dims[i];
+        if (shape->dims[i] <= 0) return 0;
+        size_t d = (size_t)shape->dims[i];
+        if (numel > SIZE_MAX / d) return 0;
+        numel *= d;
     }
     return numel;
 }
@@ -53,6 +58,10 @@ nna_tensor_t* nna_tensor_create(const nna_shape_t *shape,
     /* Calculate size and allocate memory */
     size_t numel = shape_numel(shape);
     size_t elem_size = dtype_size(dtype);
+    if (numel == 0 || elem_size == 0 || numel > SIZE_MAX / elem_size) {
+        free(tensor);
+        return NULL;
+    }
     tensor->bytes = numel * elem_size;
 
     tensor->data = nna_malloc(tensor->bytes);
@@ -87,6 +96,10 @@ nna_tensor_t* nna_tensor_from_data(void *data,
 
     size_t numel = shape_numel(shape);
     size_t elem_size = dtype_size(dtype);
+    if (numel == 0 || elem_size == 0 || numel > SIZE_MAX / elem_size) {
+        free(tensor);
+        return NULL;
+    }
     tensor->bytes = numel * elem_size;
 
     return tensor;
@@ -125,7 +138,7 @@ size_t nna_tensor_bytes(const nna_tensor_t *tensor) {
 }
 
 int nna_tensor_reshape(nna_tensor_t *tensor, const nna_shape_t *new_shape) {
-    if (tensor == NULL || new_shape == NULL) {
+    if (tensor == NULL || new_shape == NULL || new_shape->ndim <= 0 || new_shape->ndim > 4) {
         return NNA_ERROR_INVALID;
     }
 
@@ -133,7 +146,7 @@ int nna_tensor_reshape(nna_tensor_t *tensor, const nna_shape_t *new_shape) {
     size_t old_numel = shape_numel(&tensor->shape);
     size_t new_numel = shape_numel(new_shape);
 
-    if (old_numel != new_numel) {
+    if (old_numel == 0 || new_numel == 0 || old_numel != new_numel) {
         return NNA_ERROR_INVALID;
     }
 

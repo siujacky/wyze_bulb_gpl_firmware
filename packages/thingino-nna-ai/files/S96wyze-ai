@@ -6,10 +6,16 @@ case "${1:-start}" in
     start)
         echo "Starting T41 NNA AI detection (Mars)"
         # Pre-warm NNA hardware probe & start daemon in background if model present
-        (/usr/sbin/wyze-ai-ctl hw-info >/dev/null 2>&1; /usr/sbin/wyze-ai-ctl start >/dev/null 2>&1) &
+        ( /usr/sbin/wyze-ai-ctl hw-info >/dev/null 2>&1; /usr/sbin/wyze-ai-ctl start >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+        printf '%s\n' "$!" > /run/wyze-ai-start.pid 2>/dev/null || true
         ;;
     stop)
         echo "Stopping T41 NNA AI detection"
+        if [ -r /run/wyze-ai-start.pid ]; then
+            _sp=$(cat /run/wyze-ai-start.pid 2>/dev/null | tr -cd '0-9')
+            [ -n "$_sp" ] && kill "$_sp" 2>/dev/null || true
+            rm -f /run/wyze-ai-start.pid
+        fi
         /usr/sbin/wyze-ai-ctl stop
         ;;
     restart)

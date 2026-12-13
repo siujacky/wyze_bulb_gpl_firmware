@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -56,6 +57,7 @@ def main() -> None:
 
     print(f"[usb_send] {src_p.name} ({size:,} B, sha256={sha256[:16]}...) -> {args.port}:{dest}")
     ser = serial.Serial(args.port, args.baud, timeout=0.1, write_timeout=10.0)
+    echo_disabled = False
     try:
         time.sleep(0.2)
         ser.reset_input_buffer()
@@ -64,15 +66,19 @@ def main() -> None:
         if "login:" in banner and "# " not in banner:
             sys.exit(f"[usb_send] Serial console on {args.port} requires login (disable via Web UI Remote Access -> Serial Console Login or log in first).")
 
-        cmd = f"stty -echo 2>/dev/null; usb-recv {dest} {size} {sha256}; _r=$?; stty echo 2>/dev/null; [ $_r -eq 0 ]\n"
-        ser.write(cmd.encode("ascii"))
-        ready = read_until(ser, ("USB_RECV_READY", "USB_RECV_ERR", "not found"), timeout=5.0)
-        if "USB_RECV_READY" not in ready:
+        q_dest = shlex.quote(dest)
+        cmd = f"stty -echo 2>/dev/null; usb-recv {q_dest} {size} {sha256}; _r=$?; stty echo 2>/dev/null; [ $_r -eq 0 ]\n"
+        ser.write(cmd.encode("utf-8"))
+        echo_disabled = True
+        ready = read_until(ser, ("\nUSB_RECV_READY", "USB_RECV_ERR", "not found"), timeout=5.0)
+        if not any(ln.strip() == "USB_RECV_READY" for ln in ready.splitlines()):
+            echo_disabled = False
             sys.exit(f"[usb_send] Camera did not enter receive mode:\n{ready.strip()}")
 
         t0 = time.time()
         chunk_raw = 6 * 1024  # multiple of 3 bytes (8 KiB base64) for smooth TTY flow
         sent = 0
+        rx_err_buf = ""
         for off in range(0, size, chunk_raw):
             block = data[off:off + chunk_raw]
             b64 = base64.b64encode(block)
@@ -81,7 +87,11 @@ def main() -> None:
             ser.write(lines)
             ser.flush()
             if ser.in_waiting:
-                ser.read(ser.in_waiting)
+                rx_err_buf += ser.read(ser.in_waiting).decode("utf-8", errors="replace")
+                if "USB_RECV_ERR" in rx_err_buf:
+                    print()
+                    echo_disabled = False
+                    sys.exit(f"[usb_send] Camera aborted receive mid-transfer:\n{rx_err_buf.strip()}")
             sent += len(block)
             elapsed = max(time.time() - t0, 0.001)
             pct = (sent * 100.0 / size) if size else 100.0
@@ -92,31 +102,58 @@ def main() -> None:
         ser.flush()
         print()
 
-        res = read_until(ser, ("USB_RECV_OK", "USB_RECV_ERR"), timeout=30.0)
+        res = rx_err_buf + read_until(ser, ("USB_RECV_OK", "USB_RECV_ERR"), timeout=30.0)
+        echo_disabled = False
         if "USB_RECV_OK" not in res:
             sys.exit(f"[usb_send] Transfer verification failed:\n{res.strip()}")
         print(f"[OK] Verified on camera: {dest} (sha256={sha256})")
 
         if args.flash_app:
             flags = " --wipe-data" if args.wipe_data else ""
-            print(f"[usb_send] Starting bootloader-safe update: wyze-app-flash flash {dest}{flags}")
-            ser.write(f"wyze-app-flash flash {dest}{flags}\n".encode("ascii"))
+            print(f"[usb_send] Starting bootloader-safe update: wyze-app-flash flash {q_dest}{flags}")
+            ser.write(f"wyze-app-flash flash {q_dest}{flags}\n".encode("utf-8"))
             t_end = time.time() + 180.0
+            flash_buf = ""
+            flash_ok = False
+            saw_complete = False
+            flash_failed = False
             while time.time() < t_end:
                 try:
                     c = ser.read(4096)
                 except serial.SerialException:
-                    print("\n[OK] Camera disconnected to reboot after flash.")
+                    if saw_complete:
+                        print("\n[OK] Camera disconnected to reboot after verified flash completion.")
+                        flash_ok = True
+                    else:
+                        print("\n[WARN] Serial disconnected BEFORE 'App Update COMPLETE' marker; verify firmware after reconnect.")
+                        flash_failed = True
                     break
                 if c:
                     txt = c.decode("utf-8", errors="replace")
+                    flash_buf += txt
                     sys.stdout.write(txt)
                     sys.stdout.flush()
-                    if "Rebooting" in txt or "FAILED" in txt:
+                    if "App Update FAILED" in flash_buf or "ERROR: flashcp failed" in flash_buf or '"ok":false' in flash_buf:
+                        flash_failed = True
+                        break
+                    if "App Update COMPLETE" in flash_buf:
+                        saw_complete = True
+                    if saw_complete and "Rebooting in 3s" in flash_buf:
+                        flash_ok = True
                         break
                 else:
                     time.sleep(0.05)
+            if flash_failed:
+                sys.exit("[usb_send] Firmware flash FAILED on camera (bootloader remains untouched).")
+            if not flash_ok:
+                sys.exit("[usb_send] Timed out waiting for camera flash completion / reboot.")
     finally:
+        if echo_disabled:
+            try:
+                ser.write(b"\x03\nstty echo 2>/dev/null\n")
+                ser.flush()
+            except Exception:
+                pass
         ser.close()
 
 

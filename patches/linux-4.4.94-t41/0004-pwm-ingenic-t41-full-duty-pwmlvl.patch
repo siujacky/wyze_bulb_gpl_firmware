@@ -1,0 +1,68 @@
+From: Wyze Bulb Cam GPL Contributors <opensource@local>
+Subject: [PATCH] pwm: ingenic: match T41 PWMLVL init/finish bits and bound PWMBUSYR wait
+
+On Ingenic T41 PWM (0x13460000), PWMLVL (0x30) holds both the channel
+init_level in bits [15:0] and finish_level in bits [31:16]. At 100%
+duty (low == 0), both bits must be set so the output stays steadily
+HIGH, and when transitioning back to <100% duty (low != 0), both bits
+must be cleared so the waveform resumes normal low-finish modulation
+(matching stock Wyze Bulb Cam PWM7 behavior on PB16). Also bound the
+PWMBUSYR spin-wait (10 ms) so live duty changes from 100% duty can
+never wedge the CPU.
+
+Signed-off-by: Wyze Bulb Cam GPL Contributors <opensource@local>
+---
+ drivers/pwm/pwm-ingenic.c | 25 +++++++++++++------------
+ 1 file changed, 13 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/pwm/pwm-ingenic.c b/drivers/pwm/pwm-ingenic.c
+index 1111111..2222222 100644
+--- a/drivers/pwm/pwm-ingenic.c
++++ b/drivers/pwm/pwm-ingenic.c
+@@ -25,6 +25,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/bitops.h>
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/of.h>
+ #include <linux/slab.h>
+@@ -185,26 +186,26 @@ static int __pwm_config(struct ingenic_pwm_chip *ingenic_pwm, struct pwm_device
+ #ifdef DEBUG
+ 	printk("high=%u,low=%u\n", high, low);
+ #endif
+-	if (high == 0)
+-	{
+-		pwm_reg = readl(ingenic_pwm->io_base + PWMLVL);
+-		pwm_reg &= ~(1 << pwm->hwpwm);
+-		writel(pwm_reg, ingenic_pwm->io_base + PWMLVL);
+-	}
+-	else if (low == 0)
+-	{
+-		pwm_reg = readl(ingenic_pwm->io_base + PWMLVL);
+-		pwm_reg |= (1 << pwm->hwpwm);
+-		writel(pwm_reg, ingenic_pwm->io_base + PWMLVL);
+-	}
+ #if 1
+ 	if (ingenic_pwm->pwm_en & (1 << pwm->hwpwm))
+ 	{
+-		while (readl(ingenic_pwm->io_base + PWMBUSYR) & (1 << pwm->hwpwm));
++		int wait = 10000;
++		while ((readl(ingenic_pwm->io_base + PWMBUSYR) & (1 << pwm->hwpwm)) && --wait > 0)
++			udelay(1);
+ 	}
+ #endif
+ 	writel((high << 16) | low, ingenic_pwm->io_base + PWMWCFG + 4 * pwm->hwpwm);
+ 	writel(1 << pwm->hwpwm, ingenic_pwm->io_base + PWMUPDATE);
++	/* T41 PWMLVL (0x30): bits [15:0]=init_level, [31:16]=finish_level */
++	pwm_reg = readl(ingenic_pwm->io_base + PWMLVL);
++	if (low == 0 && high > 0)
++		pwm_reg |= BIT(pwm->hwpwm) | BIT(pwm->hwpwm + 16);
++	else
++		pwm_reg &= ~(BIT(pwm->hwpwm) | BIT(pwm->hwpwm + 16));
++	writel(pwm_reg, ingenic_pwm->io_base + PWMLVL);
+ 	return 0;
+ }
+ 
+-- 
+2.43.0

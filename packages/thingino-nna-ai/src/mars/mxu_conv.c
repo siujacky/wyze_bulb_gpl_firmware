@@ -298,7 +298,16 @@ void conv2d_int8_mxu(
      * No im2col needed - process 4 spatial positions at once
      */
     if (kh == 1 && kw == 1 && stride_h == 1 && stride_w == 1 && pad_top == 0 && pad_left == 0) {
-        int8_t gather_buf[256] __attribute__((aligned(64)));  /* 4 positions × 64 channels max */
+        int8_t gather_stack[256] __attribute__((aligned(64)));
+        int8_t *gather_buf = gather_stack;
+        int heap_gather = 0;
+        if (in_c > 256) {
+            size_t gsz = ((size_t)in_c + 63U) & ~(size_t)63U;
+            gather_buf = (int8_t *)aligned_alloc(64, gsz);
+            if (!gather_buf) return;
+            heap_gather = 1;
+        }
+        int use_mxu_1x1 = (in_c >= 64) && (((uintptr_t)weight & 31U) == 0) && ((in_c & 31) == 0);
 
         for (int pos = 0; pos < out_plane; pos++) {
             int oh = pos / out_w;
@@ -311,7 +320,7 @@ void conv2d_int8_mxu(
 
             /* Process 4 output channels at a time */
             int oc = 0;
-            if (in_c >= 64) {
+            if (use_mxu_1x1) {
                 for (; oc + 3 < out_c; oc += 4) {
                     const int8_t *w0 = weight + oc * in_c;
                     const int8_t *w1 = w0 + in_c;
@@ -390,14 +399,23 @@ void conv2d_int8_mxu(
                 output[oc * out_plane + pos] = (int8_t)result;
             }
         }
+        if (heap_gather) free(gather_buf);
         return;
     }
 
-    /* im2col buffer for larger kernels */
-    int8_t im2col_buf[4096] __attribute__((aligned(64)));
+    /* im2col buffer for larger kernels (dynamic fallback prevents stack overflow) */
+    int8_t im2col_stack[4096] __attribute__((aligned(64)));
+    int8_t *im2col_buf = im2col_stack;
+    int heap_im2col = 0;
+    if (weight_per_oc > 4096) {
+        size_t isz = ((size_t)weight_per_oc + 63U) & ~(size_t)63U;
+        im2col_buf = (int8_t *)aligned_alloc(64, isz);
+        if (!im2col_buf) return;
+        heap_im2col = 1;
+    }
 
-    /* Check if we can use MXU (need at least 64 bytes for one VPR) */
-    int use_mxu = (weight_per_oc >= 64);
+    /* Check if we can use MXU (need >=64 bytes and 32-byte aligned per-oc weights for LA0_VPR) */
+    int use_mxu = (weight_per_oc >= 64) && (((uintptr_t)weight & 31U) == 0) && ((weight_per_oc & 31) == 0);
 
     /* For stride=1 no-padding case, use optimized gather */
     int fast_gather = (stride_h == 1 && stride_w == 1 && pad_top == 0 && pad_left == 0);
@@ -557,6 +575,7 @@ void conv2d_int8_mxu(
             }
         }
     }
+    if (heap_im2col) free(im2col_buf);
 }
 
 /*
@@ -703,8 +722,16 @@ static void conv2d_int8_nhwc_mxu_act_worker(const void *vctx, int oh_start, int 
     int32_t scratch[64] __attribute__((aligned(64)));
     int weight_per_oc = kh * kw * in_c;
     int in_row_stride = in_w * in_c;
-    int8_t im2col_buf[4096] __attribute__((aligned(64)));
-    int use_mxu = (weight_per_oc >= 64);
+    int8_t im2col_stack[4096] __attribute__((aligned(64)));
+    int8_t *im2col_buf = im2col_stack;
+    int heap_im2col = 0;
+    if (weight_per_oc > 4096) {
+        size_t isz = ((size_t)weight_per_oc + 63U) & ~(size_t)63U;
+        im2col_buf = (int8_t *)aligned_alloc(64, isz);
+        if (!im2col_buf) return;
+        heap_im2col = 1;
+    }
+    int use_mxu = (weight_per_oc >= 64) && (((uintptr_t)weight & 31U) == 0) && ((weight_per_oc & 31) == 0);
 
     for (int oh = oh_start; oh < oh_end; oh++) {
         int base_ih = oh * stride_h - pad_top;
@@ -797,6 +824,7 @@ static void conv2d_int8_nhwc_mxu_act_worker(const void *vctx, int oh_start, int 
             }
         }
     }
+    if (heap_im2col) free(im2col_buf);
 }
 
 void conv2d_int8_nhwc_mxu_act(
@@ -849,8 +877,16 @@ static void conv2d_int8_nhwc_mxu_tiled_worker(const void *vctx, int oh_start, in
     int weight_per_oc = kh * kw * in_c;
     int im2col_stride = (weight_per_oc + 63) & ~63;
     int in_row_stride = in_w * in_c;
-    int8_t im2col_buf[TILE_W * 4096] __attribute__((aligned(64)));
-    int use_mxu = (weight_per_oc >= 64);
+    int8_t im2col_stack[TILE_W * 4096] __attribute__((aligned(64)));
+    int8_t *im2col_buf = im2col_stack;
+    int heap_im2col = 0;
+    if (im2col_stride > 4096) {
+        size_t isz = (size_t)TILE_W * (size_t)im2col_stride;
+        im2col_buf = (int8_t *)aligned_alloc(64, (isz + 63U) & ~(size_t)63U);
+        if (!im2col_buf) return;
+        heap_im2col = 1;
+    }
+    int use_mxu = (weight_per_oc >= 64) && (((uintptr_t)weight & 31U) == 0) && ((weight_per_oc & 31) == 0);
 
     for (int oh = oh_start; oh < oh_end; oh++) {
         int base_ih = oh * stride_h - pad_top;
@@ -961,6 +997,7 @@ static void conv2d_int8_nhwc_mxu_tiled_worker(const void *vctx, int oh_start, in
             }
         }
     }
+    if (heap_im2col) free(im2col_buf);
 }
 
 void conv2d_int8_nhwc_mxu_tiled(
@@ -1281,14 +1318,41 @@ void conv2d_float32_nhwc(
     if (padded_w != weight_per_oc || (((uintptr_t)weight & 63) != 0)) {
         size_t sz = (size_t)out_c * (size_t)padded_w * sizeof(float);
         aligned_w = (float *)aligned_alloc(64, (sz + 63) & ~(size_t)63);
-        if (aligned_w) {
-            for (int oc = 0; oc < out_c; oc++) {
-                float *dst = aligned_w + oc * padded_w;
-                memcpy(dst, weight + oc * weight_per_oc, (size_t)weight_per_oc * sizeof(float));
-                for (int z = weight_per_oc; z < padded_w; z++) dst[z] = 0.0f;
+        if (!aligned_w) {
+            /* Safe scalar NHWC fallback on OOM — never index unpadded weight by padded_w */
+            int in_row_stride = in_w * in_c;
+            for (int oh = 0; oh < out_h; oh++) {
+                int base_ih = oh * stride_h - pad_top;
+                for (int ow = 0; ow < out_w; ow++) {
+                    int base_iw = ow * stride_w - pad_left;
+                    float *out_p = output + (oh * out_w + ow) * out_c;
+                    for (int oc = 0; oc < out_c; oc++) {
+                        const float *w_oc = weight + oc * weight_per_oc;
+                        float sum = bias ? bias[oc] : 0.0f;
+                        int wi = 0;
+                        for (int khi = 0; khi < kh; khi++) {
+                            int ih = base_ih + khi * dilation_h;
+                            for (int kwi = 0; kwi < kw; kwi++) {
+                                int iw = base_iw + kwi * dilation_w;
+                                if (ih >= 0 && ih < in_h && iw >= 0 && iw < in_w) {
+                                    const float *in_p = input + ih * in_row_stride + iw * in_c;
+                                    for (int ic = 0; ic < in_c; ic++) sum += in_p[ic] * w_oc[wi + ic];
+                                }
+                                wi += in_c;
+                            }
+                        }
+                        out_p[oc] = apply_act_f32(sum, activation);
+                    }
+                }
             }
-            use_weight = aligned_w;
+            return;
         }
+        for (int oc = 0; oc < out_c; oc++) {
+            float *dst = aligned_w + oc * padded_w;
+            memcpy(dst, weight + oc * weight_per_oc, (size_t)weight_per_oc * sizeof(float));
+            for (int z = weight_per_oc; z < padded_w; z++) dst[z] = 0.0f;
+        }
+        use_weight = aligned_w;
     }
 
     conv2d_f32_nhwc_ctx_t ctx;

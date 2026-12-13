@@ -10,6 +10,18 @@
     "vflip": false,
     "running_mode": 0
   },
+  "osd": {
+    "burnin": {
+      "enabled": true,
+      "format": "%F %T",
+      "substream_disabled": false
+    }
+  },
+  "rtsp": {
+    "auth_required": false,
+    "auth_mode": "both",
+    "username": "admin"
+  },
   "stream0": {
     "format": "H264",
     "width": 1920,

@@ -8,21 +8,21 @@
 
 #include <stdint.h>
 
-/* NNA DMA I/O register base (from soc_nna_hw.h) */
-#define NNA_DMA_IOBASE          0x12502000
+/* NNA DMA I/O register base (Ingenic T41, aligned with core/device.c) */
+#define NNA_DMA_IOBASE          0x12508000
 #define NNA_DMA_IOSIZE          0x1000
 
-/* NNA DMA descriptor RAM (from soc_nna_hw.h) */
-#define NNA_DMA_DESRAM_ADDR     0x1250f000
+/* NNA DMA descriptor RAM (Ingenic T41, aligned with core/device.c) */
+#define NNA_DMA_DESRAM_ADDR     0x12500000
 #define NNA_DMA_DESRAM_SIZE     0x4000          /* 16KB */
 
 /* Alternative addresses seen in some code */
 #define NNA_DMA_FASTIO_ADDR     0x12508000      /* Fast I/O registers */
 #define NNA_DMA_FASTIO_SIZE     0x20            /* 32 bytes */
 
-/* ORAM base and size */
+/* ORAM base and size (T41: 512 KB total L2 + ORAM) */
 #define NNA_ORAM_BASE_ADDR      0x12600000
-#define NNA_ORAM_BASE_SIZE      0xe0000         /* (1024-128)*1024 = 896KB */
+#define NNA_ORAM_BASE_SIZE      0x80000         /* 512KB total L2+ORAM on T41 */
 
 /* NNA DMA I/O registers */
 #define NNA_DMA_RCFG            0x0     /* Read config */
@@ -98,11 +98,12 @@ static inline uint64_t nna_des_cnt(uint32_t total_bytes) {
          | ((uint64_t)total_bytes & DES_TOTAL_BYTES_MASK);
 }
 
-/* Build a transfer descriptor */
+/* Build a transfer descriptor (len must be >= 64 and a multiple of 64) */
 static inline uint64_t nna_des_transfer(uint32_t ddr_addr, uint32_t oram_addr, 
                                          uint32_t len, int is_last) {
     uint64_t flag = is_last ? DES_CFG_END : DES_CFG_LINK;
-    uint64_t len_field = ((len >> 6) - 1) & 0x3ff;  /* len/64 - 1 */
+    uint32_t blocks = (len >= 64U) ? (len >> 6) : 1U;
+    uint64_t len_field = (uint64_t)(blocks - 1U) & 0x3ffULL;  /* len/64 - 1 */
     uint64_t oram_field = (oram_addr >> 6) & 0x3fff;
     uint64_t ddr_field = (ddr_addr >> 6) & 0x3ffffff;
     

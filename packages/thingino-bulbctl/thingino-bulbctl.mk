@@ -37,6 +37,14 @@ define THINGINO_BULBCTL_LINUX_CONFIG_FIXUPS
 	$(call KCONFIG_ENABLE_OPT,CONFIG_USB_CONFIGFS_ACM)
 	$(call KCONFIG_ENABLE_OPT,CONFIG_USB_CONFIGFS_MASS_STORAGE)
 	$(call KCONFIG_DISABLE_OPT,CONFIG_USB_G_SERIAL)
+	# Enable Ingenic T41 hardware PWM7 on PB16 (GPIO 48, FUNC2) for E26 white bulb dimming
+	$(call KCONFIG_ENABLE_OPT,CONFIG_PWM)
+	$(call KCONFIG_ENABLE_OPT,CONFIG_PWM_SYSFS)
+	$(call KCONFIG_ENABLE_OPT,CONFIG_PWM_INGENIC)
+	$(call KCONFIG_DISABLE_OPT,CONFIG_PWM_INGENIC_V2)
+	$(call KCONFIG_ENABLE_OPT,CONFIG_PWM_CHANNEL7_ENABLE)
+	$(call KCONFIG_ENABLE_OPT,CONFIG_PWM_CHANNEL7_PB16)
+	$(call KCONFIG_DISABLE_OPT,CONFIG_PWM_CHANNEL7_PD12)
 endef
 
 define THINGINO_BULBCTL_BUILD_CMDS
@@ -66,6 +74,10 @@ define THINGINO_BULBCTL_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/usr/sbin/wyze-wifi-apply
 	$(INSTALL) -D -m 0755 $(@D)/ssh-ctl \
 		$(TARGET_DIR)/usr/sbin/ssh-ctl
+	$(INSTALL) -D -m 0755 $(@D)/wyze-gpio-probe \
+		$(TARGET_DIR)/usr/sbin/wyze-gpio-probe
+	$(INSTALL) -D -m 0644 $(@D)/thingino-button.conf \
+		$(TARGET_DIR)/etc/thingino-button.conf
 	$(INSTALL) -D -m 0755 $(@D)/S06usb-gadget \
 		$(TARGET_DIR)/etc/init.d/S06usb-gadget
 	$(INSTALL) -D -m 0755 $(@D)/S08wyze-hw-io \

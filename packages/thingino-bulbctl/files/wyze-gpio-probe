@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# wyze-gpio-probe - Watch all 128 Ingenic T41 GPIO PIN registers (PA/PB/PC/PD)
+# for live button/switch edge changes without disturbing pinmux or active drivers.
+
+set -eu
+DUR="${1:-15}"
+case "$DUR" in ''|*[!0-9]*) DUR=15 ;; esac
+[ "$DUR" -lt 1 ] && DUR=1
+[ "$DUR" -gt 120 ] && DUR=120
+
+read_ports() {
+	_a=$(devmem 0x10010000 32 2>/dev/null || echo "")
+	_b=$(devmem 0x10011000 32 2>/dev/null || echo "")
+	_c=$(devmem 0x10012000 32 2>/dev/null || echo "")
+	_d=$(devmem 0x10013000 32 2>/dev/null || echo "")
+	printf '%s %s %s %s\n' "$_a" "$_b" "$_c" "$_d"
+}
+
+valid_hex() {
+	case "${1:-}" in
+		0x[0-9a-fA-F]*|0X[0-9a-fA-F]*)
+			case "$1" in *[!0-9a-fA-FxX]*) return 1 ;; *) return 0 ;; esac
+			;;
+		*) return 1 ;;
+	esac
+}
+
+report_diff() {
+	_port="$1" _base="$2" _old="$3" _new="$4"
+	_diff=$(( _old ^ _new ))
+	[ "$_diff" -eq 0 ] && return 0
+	_bit=0
+	while [ "$_bit" -lt 32 ]; do
+		_mask=$(( 1 << _bit ))
+		if [ $(( _diff & _mask )) -ne 0 ]; then
+			_val=0
+			[ $(( _new & _mask )) -ne 0 ] && _val=1
+			printf '[CHANGE] %s%d (GPIO %d) -> %d\n' "$_port" "$_bit" $(( _base + _bit )) "$_val"
+		fi
+		_bit=$(( _bit + 1 ))
+	done
+}
+
+set -- $(read_ports)
+if [ "$#" -lt 4 ] || ! valid_hex "$1" || ! valid_hex "$2" || ! valid_hex "$3" || ! valid_hex "$4"; then
+	echo "ERROR: devmem failed reading GPIO registers" >&2
+	exit 1
+fi
+oa=$1 ob=$2 oc=$3 od=$4
+printf 'Watching PA/PB/PC/PD for %ss (baseline PA=%s PB=%s PC=%s PD=%s)...\n' "$DUR" "$oa" "$ob" "$oc" "$od"
+# Monotonic tick loop (immune to NTP wall-clock jumps)
+_ticks=$(( DUR * 10 ))
+_i=0
+while [ "$_i" -lt "$_ticks" ]; do
+	usleep 100000
+	_i=$(( _i + 1 ))
+	set -- $(read_ports)
+	[ "$#" -ge 4 ] && valid_hex "$1" && valid_hex "$2" && valid_hex "$3" && valid_hex "$4" || continue
+	na=$1 nb=$2 nc=$3 nd=$4
+	[ "$na" != "$oa" ] && report_diff PA 0 "$oa" "$na" && oa="$na"
+	[ "$nb" != "$ob" ] && report_diff PB 32 "$ob" "$nb" && ob="$nb"
+	[ "$nc" != "$oc" ] && report_diff PC 64 "$oc" "$nc" && oc="$nc"
+	[ "$nd" != "$od" ] && report_diff PD 96 "$od" "$nd" && od="$nd"
+done
+echo "Done."

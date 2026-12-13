@@ -83,6 +83,7 @@ textarea.codein{width:100%;min-height:110px;padding:10px 12px;border:1px solid v
 .sw.on::after{left:22px}
 .seg{display:inline-flex;background:var(--segbg);padding:2px;border-radius:9px;gap:2px}
 .seg button{border:0;background:transparent;color:var(--text);padding:6px 12px;min-height:34px;border-radius:7px;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s}
+@media (pointer:coarse){.seg button{min-height:44px}}
 .seg button[aria-pressed="true"]{background:var(--segsel);box-shadow:0 1px 3px rgba(0,0,0,.14)}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:48px;margin-top:10px;border:0;border-radius:12px;background:var(--accent);color:#FFFFFF;font-size:16px;font-weight:600;cursor:pointer;text-decoration:none;transition:filter .15s,transform .08s,opacity .15s}
 .btn:not(:disabled):hover{filter:brightness(1.06)}
@@ -206,7 +207,8 @@ textarea.codein{width:100%;min-height:110px;padding:10px 12px;border:1px solid v
 <h2 class="hdr">Security &amp; Preferences</h2>
 <div class="group">
 <div class="cell"><label class="lbl" for="s_name">Camera Name</label><input id="s_name" class="field" maxlength="32" value="wyze-bulbcam"></div>
-<div class="cell"><label class="lbl" for="s_pw">Admin Password</label><input id="s_pw" class="field" type="password" maxlength="64" placeholder="Recommended, 8+ chars (enables SSH)"></div>
+<div class="cell"><label class="lbl" for="s_user">Admin Username</label><input id="s_user" class="field" maxlength="32" value="admin" placeholder="admin" autocapitalize="off" spellcheck="false"></div>
+<div class="cell"><label class="lbl" for="s_pw">Admin Password</label><input id="s_pw" class="field" type="password" maxlength="64" placeholder="Recommended, 8+ chars (protects UI/RTSP/ONVIF/SSH)"></div>
 <div class="cell"><label class="lbl" for="s_tz">Time Zone</label><select id="s_tz" class="field"></select><svg class="ic" style="width:14px;height:14px;color:var(--sub)"><use href="#i-down"/></svg></div>
 <div class="cell"><label class="lbl" for="s_fc">Private FussLink URL</label><input id="s_fc" class="field" maxlength="148" placeholder="Optional (stays disabled by default)"></div>
 </div>
@@ -237,6 +239,22 @@ const TZ = {
 'Australia/Melbourne': 'AEST-10AEDT,M10.1.0,M4.1.0/3', 'Pacific/Auckland': 'NZST-12NZDT,M9.5.0,M4.1.0/3'
 };
 const $ = (id) => document.getElementById(id);
+const BASE = (function(){
+const p = location.pathname || "/";
+const m = p.match(/^(\/proxy\/[^\/]+)/);
+return m ? m[1] : "";
+})();
+function appUrl(path){
+const s = String(path || "/");
+if(/^https?:\/\//i.test(s) || (BASE && s.startsWith(BASE + "/"))) return s;
+return BASE + (s.startsWith("/") ? s : ("/" + s));
+}
+if(BASE){
+document.querySelectorAll('a[href^="/"]').forEach((a) => {
+const h = a.getAttribute("href");
+if(h && !h.startsWith(BASE + "/")) a.setAttribute("href", appUrl(h));
+});
+}
 Object.keys(TZ).forEach((k) => { const o = document.createElement("option"); o.value = k; o.textContent = k; $("s_tz").appendChild(o); });
 $("s_tz").value = "UTC";
 function unescapeQr(s){
@@ -275,7 +293,7 @@ box.appendChild(b);
 });
 }
 $("s_qr_btn").onclick = () => {
-const raw = $("s_qr").value.trim();
+const raw = $("s_qr").value.trim().replace(/^WIFI:/i, "");
 const sm = raw.match(/(?:^|;)S:((?:\\.|[^;])*)/);
 const pm = raw.match(/(?:^|;)P:((?:\\.|[^;])*)/);
 if(sm) $("s_ssid").value = unescapeQr(sm[1]);
@@ -285,14 +303,15 @@ $("s_rescan").onclick = async () => {
 $("s_rescan").disabled = true;
 $("s_rescan").textContent = "Scanning…";
 try {
-const r = await fetch("/api/wifi/scan");
+const r = await fetch(appUrl("/api/wifi/scan"), { cache: "no-store" });
+if(!r.ok) throw new Error("HTTP " + r.status);
 const d = await r.json();
 renderNetworks(d.networks || []);
-} catch(_) {}
+} catch(_) { renderNetworks([]); }
 $("s_rescan").disabled = false;
 $("s_rescan").textContent = "Rescan";
 };
-fetch("/api/setup/info").then((r) => r.json()).then((d) => {
+fetch(appUrl("/api/setup/info"), { cache: "no-store" }).then((r) => { if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then((d) => {
 if(d.name) $("s_name").value = d.name;
 if(d.firmware) $("setup_meta").textContent = (d.name || "Wyze Bulb Cam") + " · " + d.firmware;
 renderNetworks(d.networks || []);
@@ -310,6 +329,7 @@ $("s_submit").onclick = async () => {
 $("setup_err").hidden = true;
 const ssid = $("s_ssid").value;
 const pass = $("s_pass").value;
+const adminUser = ($("s_user") && $("s_user").value.trim()) || "admin";
 const adminPass = $("s_pw").value;
 const camName = $("s_name").value.trim() || "wyze-bulbcam";
 if(!ssid.trim() || ssid.length > 32 || /["\\\r\n]/.test(ssid)){
@@ -322,6 +342,11 @@ $("setup_err_t").textContent = "WPA2/WPA3 password must be 8–63 characters (or
 $("setup_err").hidden = false;
 return;
 }
+if(adminPass.length > 0 && !/^[A-Za-z0-9._-]{1,32}$/.test(adminUser)){
+$("setup_err_t").textContent = "Admin username must be 1–32 letters, digits, or . _ -";
+$("setup_err").hidden = false;
+return;
+}
 if(adminPass.length > 0 && (adminPass.length < 8 || adminPass.length > 64)){
 $("setup_err_t").textContent = "Admin password must be 8–64 characters (or leave blank to set later).";
 $("setup_err").hidden = false;
@@ -330,13 +355,13 @@ return;
 const tz = $("s_tz").value;
 const body = new URLSearchParams({
 ssid, pass,
-name: camName, admin_pass: adminPass,
+name: camName, admin_user: adminUser, admin_pass: adminPass,
 tz_name: tz, tz_posix: TZ[tz] || "UTC0", fc_server: $("s_fc").value
 }).toString();
 $("s_submit").disabled = true;
 $("s_submit").textContent = "Saving & Connecting…";
 try {
-const r = await fetch("/api/setup", {
+const r = await fetch(appUrl("/api/setup"), {
 method: "POST",
 headers: { "Content-Type": "application/x-www-form-urlencoded", "X-CCTV-Request": "1", "X-API-Key": "cctv-csrf-1" },
 body

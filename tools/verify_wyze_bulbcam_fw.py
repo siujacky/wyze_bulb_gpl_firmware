@@ -7,6 +7,7 @@ for Wyze Bulb Cam (T41NQ Thingino GPL Firmware).
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -87,13 +88,18 @@ def main() -> None:
         m_rfs = re.search(r"^ROOTFS\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)", ptxt, re.M)
         m_dat = re.search(r"^DATA\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)", ptxt, re.M)
         assert m_rfs and m_dat, f"Missing ROOTFS/DATA byte rows in {part_md}"
-        assert sqsh.stat().st_size <= int(m_rfs.group(2)), (
-            f"{sqsh.name} ({sqsh.stat().st_size} B) exceeds ROOTFS partition ({m_rfs.group(2)} B)!"
+        assert int(m_rfs.group(2)) == 6784 * 1024, (
+            f"ROOTFS partition must be pinned at 6784 KiB (6946816 B), got {m_rfs.group(2)} B!"
         )
-        assert sqsh.stat().st_size <= 6784 * 1024, (
-            f"{sqsh.name} ({sqsh.stat().st_size} B) exceeds 6784 KiB drop-in rootfs budget!"
+        assert "6784k(rootfs)" in m_gen.group(1), f"mtdparts missing pinned 6784k(rootfs): {m_gen.group(1)}"
+        free_rfs = int(m_rfs.group(2)) - sqsh.stat().st_size
+        assert free_rfs > 100 * 1024, (
+            f"{sqsh.name} ({sqsh.stat().st_size} B) has only {free_rfs} B free on 6784 KiB mtd4 (expected > 100 KiB)!"
         )
         assert int(m_dat.group(2)) >= 4 * 1024 * 1024, f"DATA partition too small: {m_dat.group(2)} B"
+    ub_env = img_dir / "u-boot-env.bin"
+    if ub_env.is_file():
+        assert b"6784k(rootfs)" in ub_env.read_bytes(), "u-boot-env.bin does not pin 6784k(rootfs)!"
     print(f"  [Gate 1 PASS] Valid uImage ({uimg.stat().st_size} B), SquashFS ({sqsh.stat().st_size} B), full NOR image ({full_bins[0].name}: {full_bins[0].stat().st_size} B <= 16 MiB, zero partition overlap)")
 
     # Gate 2: MIPS32le ELF validation on target binaries (including hostapd and mars-detect)
@@ -142,7 +148,9 @@ def main() -> None:
     # Gate 5: Air-gapped default & hardened config checks
     tj = json.loads((tgt_dir / "etc/thingino.json").read_text(encoding="utf-8"))
     assert tj.get("fusslink", {}).get("enabled") is False, f"fusslink must be disabled by default: {tj.get('fusslink')}"
-    assert tj.get("bulb", {}).get("pwm_gpio") == 80 and tj.get("gpio", {}).get("mmc_en") == 57, tj.get("gpio")
+    bulb_cfg = tj.get("bulb", {})
+    assert bulb_cfg.get("pwm_channel") == 7 and bulb_cfg.get("pwm_gpio") == 48 and bulb_cfg.get("enable_gpio") == -1 and bulb_cfg.get("power") is True, bulb_cfg
+    assert tj.get("gpio", {}).get("mmc_cd") == 57 and "mmc_en" not in tj.get("gpio", {}) and tj.get("gpio", {}).get("led_w") == 48, tj.get("gpio")
     assert (tgt_dir / "usr/sbin/cctv-factory-reset").is_file()
     assert (tgt_dir / "var/www/x/api.cgi").is_file()
     assert (tgt_dir / "var/www-portal/index.html").is_file()
@@ -155,9 +163,11 @@ def main() -> None:
             assert bad not in txt, f"Forbidden CDN/Bootstrap reference '{bad}' in {html_p.name}"
     assert not (tgt_dir / "var/www/a/vendor").exists(), "Bootstrap vendor dir should be removed"
     oa = json.loads((tgt_dir / "var/www/openapi.json").read_text(encoding="utf-8"))
-    assert oa["openapi"] == "3.0.3" and len(oa["paths"]) >= 29
+    assert oa["openapi"] == "3.0.3" and len(oa["paths"]) >= 35
     assert "/api/stream.mp4" in oa["paths"] and "/api/stream.mjpg" in oa["paths"] and "/api/talk" in oa["paths"]
     assert "/api/ai" in oa["paths"] and "/api/ai/model" in oa["paths"]
+    assert "/api/rtsp" in oa["paths"] and "/api/onvif" in oa["paths"]
+    assert "BasicAuth" in oa.get("components", {}).get("securitySchemes", {})
     sq_list = subprocess.check_output(["unsquashfs", "-l", str(sqsh)], text=True, errors="ignore")
     sq_htmls = sorted(line.split("var/www/", 1)[1] for line in sq_list.splitlines() if "/var/www/" in line and line.endswith(".html"))
     assert sq_htmls == ["docs.html", "index.html", "setup.html"], f"Unexpected HTML files in packed rootfs.squashfs: {sq_htmls}"
@@ -265,6 +275,11 @@ def main() -> None:
             "CONFIG_USB_F_MASS_STORAGE=m",
             "CONFIG_USB_U_SERIAL=m",
             "CONFIG_INGENIC_INNOPHY=y",
+            "CONFIG_PWM=y",
+            "CONFIG_PWM_SYSFS=y",
+            "CONFIG_PWM_INGENIC=y",
+            "CONFIG_PWM_CHANNEL7_ENABLE=y",
+            "CONFIG_PWM_CHANNEL7_PB16=y",
         ):
             assert req_opt in kcfg_txt, f"Missing expected kernel config option '{req_opt}'"
         assert "CONFIG_USB_DWC2_HOST=y" not in kcfg_txt and "CONFIG_USB_DWC2_DUAL_ROLE=y" not in kcfg_txt, (
@@ -319,6 +334,86 @@ def main() -> None:
         assert 'iwconfig "$IFACE" power off' in s36_txt, "S36wireless must disable Wi-Fi power-save (iwconfig power off)!"
         wapply_txt = (sq_out / "usr/sbin/wyze-wifi-apply").read_text(errors="ignore")
         assert "iwconfig wlan0 power off" in wapply_txt, "wyze-wifi-apply must disable Wi-Fi power-save after STA connect!"
+        assert "S96onvif_discovery" in wapply_txt, "wyze-wifi-apply must restart S96onvif_discovery after STA IPv4 lease!"
+        sq_onvif_json = json.loads((sq_out / "etc/onvif.json").read_text(encoding="utf-8"))
+        assert sq_onvif_json.get("ptz", {}).get("enable") == 0, f"onvif.json ptz.enable must be 0 (fixed bulb cam): {sq_onvif_json.get('ptz')}"
+        assert sq_onvif_json.get("profiles", {}).get("stream0", {}).get("url") == "rtsp://%s:554/ch0", sq_onvif_json.get("profiles")
+        assert sq_onvif_json.get("profiles", {}).get("stream0", {}).get("snapurl") == "http://%s/api/snapshot.jpg", sq_onvif_json.get("profiles")
+        assert sq_onvif_json.get("server", {}).get("auth_required") is False, (
+            f"onvif.json server.auth_required must default to False (open local LAN until password set): {sq_onvif_json.get('server')}"
+        )
+        sq_prudynt_json = json.loads((sq_out / "etc/prudynt.json").read_text(encoding="utf-8"))
+        assert sq_prudynt_json.get("rtsp", {}).get("auth_required") is False, sq_prudynt_json.get("rtsp")
+        assert sq_prudynt_json.get("rtsp", {}).get("auth_mode") == "both", sq_prudynt_json.get("rtsp")
+        assert sq_prudynt_json.get("rtsp", {}).get("username") == "admin", sq_prudynt_json.get("rtsp")
+        assert sq_prudynt_json.get("osd", {}).get("burnin", {}).get("enabled") is True, sq_prudynt_json.get("osd")
+        br_cfg_txt = (out_dir / ".config").read_text(errors="ignore")
+        assert "BR2_PACKAGE_PRUDYNT_T_OSD_FONT_8X8=y" in br_cfg_txt, "prudynt-t must enable BR2_PACKAGE_PRUDYNT_T_OSD_FONT_8X8=y for full ASCII watermark labels!"
+        btn_conf_txt = (sq_out / "etc/thingino-button.conf").read_text(errors="ignore")
+        assert "/usr/sbin/wlan reset" in btn_conf_txt and re.search(r"(?<!/usr)/sbin/wlan", btn_conf_txt) is None, f"Broken wlan path in thingino-button.conf:\n{btn_conf_txt}"
+        assert "wyze-bulb-ctl floodlight toggle" in btn_conf_txt, f"Short press must toggle bulb in thingino-button.conf:\n{btn_conf_txt}"
+        assert "firstboot" not in btn_conf_txt and "/usr/sbin/cctv-factory-reset" in btn_conf_txt, (
+            f"20s reset button must invoke bootloader-safe cctv-factory-reset (NEVER firstboot which erases mtd1/mtd2):\n{btn_conf_txt}"
+        )
+        assert (sq_out / "usr/sbin/wyze-gpio-probe").is_file(), "/usr/sbin/wyze-gpio-probe missing from packed rootfs.squashfs!"
+        sq_onvif_bin = sq_out / "var/www/onvif/onvif.cgi"
+        assert sq_onvif_bin.is_file(), "/var/www/onvif/onvif.cgi missing from packed rootfs.squashfs!"
+        verify_mips32le_elf(sq_onvif_bin)
+        ov_bytes = sq_onvif_bin.read_bytes()
+        assert b"/etc/wyze-onvif-disabled" in ov_bytes and b"HTTP_AUTHORIZATION" in ov_bytes and b"auth_required" in ov_bytes and b"WWW-Authenticate: Basic" in ov_bytes, (
+            "/var/www/onvif/onvif.cgi missing configurable auth / PasswordText / HTTP Basic / WWW-Authenticate / disable patch!"
+        )
+        assert b"SetNTP" in ov_bytes and b"WYZE_ONVIF_NO_SYS" in ov_bytes, (
+            "/var/www/onvif/onvif.cgi missing NVR SetNTP / UTCDateTime NTP clock-sync patch!"
+        )
+        assert b"/etc/wyze-adopt.conf" in ov_bytes and b"Managed by NVR" in ov_bytes, (
+            "/var/www/onvif/onvif.cgi missing NVR managed-mode IP lock (0004 patch)!"
+        )
+        s96_txt = (sq_out / "etc/init.d/S96onvif_discovery").read_text(errors="ignore")
+        assert "wyze-onvif-disabled" in s96_txt and "224.0.0.0/4" in s96_txt and "-n Wyze-Bulb-Cam" in s96_txt, (
+            "S96onvif_discovery missing disable guard, CamLAN 224.0.0.0/4 multicast route, or -n Wyze-Bulb-Cam!"
+        )
+        assert "start-stop-daemon -S -b -m" not in s96_txt, (
+            "S96onvif_discovery must NOT use start-stop-daemon -S -b -m (causes wsd_simple_server acquire_pid_file self-exit)!"
+        )
+        assert "wyze-onvif-disabled" in (sq_out / "etc/init.d/S97onvif_notify").read_text(errors="ignore"), "S97onvif_notify missing disable guard"
+        udhcpc_ntp_txt = (sq_out / "usr/share/udhcpc/default.script.d/ntp").read_text(errors="ignore")
+        assert "224.0.0.0/4" in udhcpc_ntp_txt and "timectl sync" in udhcpc_ntp_txt and "S96onvif_discovery" in udhcpc_ntp_txt, (
+            "/usr/share/udhcpc/default.script.d/ntp missing CamLAN multicast route / immediate NTP sync / WS-Discovery hook!"
+        )
+        lur_txt = (sq_out / "var/www/x/legacy-url-recovery.cgi").read_text(errors="ignore")
+        assert "/snapshot.jpg" in lur_txt and "/snap.jpg" in lur_txt, (
+            "legacy-url-recovery.cgi missing NVR /snapshot.jpg & /snap.jpg aliases!"
+        )
+        # Cross-platform OTA & legacy CGI safety: /var/www/x/ must contain ONLY api.cgi and legacy-url-recovery.cgi!
+        x_files = sorted(p.name for p in (sq_out / "var/www/x").iterdir())
+        assert x_files == ["api.cgi", "legacy-url-recovery.cgi"], (
+            f"Unexpected legacy CGI files left in /var/www/x/: {x_files}"
+        )
+        api_cgi_txt = (sq_out / "var/www/x/api.cgi").read_text(errors="ignore")
+        assert "/api/adopt/info" in api_cgi_txt and '"platform":"wyze-bulbcam-t41nq"' in api_cgi_txt and "swann-se3kpt" not in api_cgi_txt, (
+            "Managed adoption /api/adopt/info must advertise platform wyze-bulbcam-t41nq (never swann-se3kpt)!"
+        )
+        assert "/api/adopt)" in api_cgi_txt and "/api/unadopt)" in api_cgi_txt, "Missing /api/adopt or /api/unadopt in api.cgi!"
+        pwm_ctrl_txt = (sq_out / "usr/sbin/pwm-ctrl").read_text(errors="ignore")
+        assert "\tt41)" in pwm_ctrl_txt and "48 PWM7 FUNC2 PB16" in pwm_ctrl_txt, (
+            "/usr/sbin/pwm-ctrl missing T41 PWM7 (PB16 / GPIO 48) pinmux table!"
+        )
+        s60_txt = (sq_out / "etc/init.d/S60uhttpd").read_text(errors="ignore")
+        assert "-c /dev/null" in s60_txt and "uhttpd-restart.lock" in s60_txt, "S60uhttpd missing -c /dev/null portal bypass or restart flock!"
+        ai_ctl_txt = (sq_out / "usr/sbin/wyze-ai-ctl").read_text(errors="ignore")
+        assert "START path=%s dur=10 ch=0" in ai_ctl_txt and "printf 'start " not in ai_ctl_txt, (
+            "wyze-ai-ctl must send uppercase START path=... dur=10 ch=0 to /run/prudynt/mp4ctl!"
+        )
+        usbsd_txt = (sq_out / "usr/sbin/usb-sdcard").read_text(errors="ignore")
+        assert "umount -l" not in usbsd_txt, "usb-sdcard must never use lazy umount -l before RW USB export!"
+        assert "sysupgrade -x" not in usbsd_txt and '"$SYSUPGRADE_BIN" -x' not in usbsd_txt, (
+            "usb-sdcard must NEVER invoke sysupgrade -x (bootloader overwrite hazard)!"
+        )
+        usbrecv_txt = (sq_out / "usr/sbin/usb-recv").read_text(errors="ignore")
+        assert "*//*" in usbrecv_txt and "/tmp/* | /mnt/mmcblk0p1/* | /etc/models/*" in usbrecv_txt, (
+            "usb-recv must strictly allowlist /tmp, /mnt/mmcblk0p1, /etc/models and reject //!"
+        )
         gpio_bin_txt = (sq_out / "sbin/gpio").read_text(errors="ignore")
         assert 'set_direction "high"' in gpio_bin_txt and 'set_direction "out"\n\techo "$1"' not in gpio_bin_txt, (
             "/sbin/gpio set_value must use atomic high/low direction to avoid LOW-glitching GPIO 72!"
@@ -343,6 +438,9 @@ def main() -> None:
         assert "/dev/mtd0" not in af_txt and "/dev/mtd1" not in af_txt and "/dev/mtd2" not in af_txt, (
             "wyze-app-flash must never reference /dev/mtd0, /dev/mtd1, or /dev/mtd2!"
         )
+        assert ('mount -o bind "$STAGE_DIR/lib" /lib' in af_txt or 'mount --bind "$STAGE_DIR/lib" /lib' in af_txt) and "flash_eraseall" not in af_txt, (
+            "wyze-app-flash must bind-mount staged uClibc /lib and never invoke blind flash_eraseall fallback!"
+        )
         s06_txt = (sq_out / "etc/init.d/S06usb-gadget").read_text(errors="ignore")
         assert "mass_storage.usb0" in s06_txt and "acm.usb0" in s06_txt and "configfs" in s06_txt, (
             "S06usb-gadget missing ConfigFS composite ACM + Mass Storage setup!"
@@ -358,7 +456,10 @@ def main() -> None:
         dis_txt = (sq_out / "etc/network/if-pre-up.d/disable_wlan").read_text(errors="ignore")
         assert "key_mgmt=NONE" in dis_txt, "disable_wlan must allow open Wi-Fi networks (key_mgmt=NONE)!"
         s30_txt = (sq_out / "etc/init.d/S30dropbear").read_text(errors="ignore")
-        assert "/etc/wyze-bulb-ssh.conf" in s30_txt, "S30dropbear must be gated on /etc/wyze-bulb-ssh.conf (disabled by default)!"
+        assert "/etc/wyze-bulb-ssh.conf" in s30_txt and 'DAEMON_ARGS="-F ' in s30_txt, (
+            "S30dropbear must be gated on /etc/wyze-bulb-ssh.conf and pass -F to avoid PID-file race!"
+        )
+        assert not list(sq_out.rglob("mac80211.ko")), "Unused mac80211.ko must be disabled to preserve SquashFS headroom!"
         sq_resolv = (sq_out / "etc/default/resolv.conf").read_text(errors="ignore") if (sq_out / "etc/default/resolv.conf").is_file() else ""
         for bad_dns in ("8.8.8.8", "9.9.9.9", "1.1.1.1", "208.67.222.123"):
             assert bad_dns not in sq_resolv, f"Packed /etc/default/resolv.conf contains hardcoded external DNS '{bad_dns}'!"
@@ -525,10 +626,21 @@ def main() -> None:
             )
             return json.loads(out)
 
+        # Verify wyze-bulb-ctl init turns E26 bulb ON by default via stock PWM7 (PB16 / GPIO 48) at 100%
+        st0 = run_mips(bc_bin, "init")
+        assert st0["floodlight"] is True and st0["brightness"] == 100 and st0["pwm_channel"] == 7 and st0["pwm_gpio"] == 48 and st0["enable_gpio"] == -1, st0
+        assert (mock / "sys/class/pwm/pwmchip0/pwm7/period").read_text().strip() == "1000000"
+        assert (mock / "sys/class/pwm/pwmchip0/pwm7/duty_cycle").read_text().strip() == "1000000"
+        assert (mock / "sys/class/pwm/pwmchip0/pwm7/enable").read_text().strip() == "1"
+        assert not (mock / "sys/class/gpio/gpio79").exists(), "Stock Wyze Bulb Cam must not drive unused GPIO 79!"
+
         st = run_mips(bc_bin, "floodlight", "on", "--brightness", "80")
         assert st["floodlight"] is True and st["brightness"] == 80, st
-        assert (mock / "sys/class/pwm/pwmchip0/pwm1/duty_cycle").read_text().strip() == "800000"
-        assert (mock / "sys/class/gpio/gpio79/direction").read_text().strip() == "high", "wyze-bulb-ctl must use atomic 'high' direction on GPIO 79!"
+        assert (mock / "sys/class/pwm/pwmchip0/pwm7/duty_cycle").read_text().strip() == "800000"
+
+        st_off = run_mips(bc_bin, "floodlight", "off")
+        assert st_off["floodlight"] is False, st_off
+        assert (mock / "sys/class/pwm/pwmchip0/pwm7/enable").read_text().strip() == "0"
 
         # Verify wyze-bulb-ctl drives /sys/class/leds/led_* when gpio-leds is present
         for lname in ("led_b", "led_r"):
@@ -538,20 +650,67 @@ def main() -> None:
             (ldir / "trigger").write_text("timer")
         led_on = run_mips(bc_bin, "led", "on")
         assert led_on["front_led"] == "on"
-        assert (mock / "sys/class/leds/led_b/brightness").read_text().strip() == "1"
+        assert (mock / "sys/class/leds/led_b/brightness").read_text().strip() == "255"
         assert (mock / "sys/class/leds/led_b/trigger").read_text().strip() == "none"
         assert (mock / "sys/class/leds/led_r/brightness").read_text().strip() == "0"
+        led_red = run_mips(bc_bin, "led", "red")
+        assert led_red["front_led"] == "red"
+        assert (mock / "sys/class/leds/led_r/brightness").read_text().strip() == "255"
+        assert (mock / "sys/class/leds/led_b/brightness").read_text().strip() == "0"
+        st_tog = run_mips(bc_bin, "floodlight", "toggle")
+        assert st_tog["floodlight"] is True, st_tog
+        st_tog2 = run_mips(bc_bin, "floodlight", "toggle")
+        assert st_tog2["floodlight"] is False, st_tog2
 
         caps = run_mips(fl_bin, "udcp-caps", "--device-class", "lightbulb", "--platform", "wyze-bulbcam-t41nq", "--motors-bin", "/nonexistent")
         assert caps["proto"] == "udcp/1" and caps["device_class"] == "lightbulb" and caps["controls"]["floodlight"] is True, caps
 
-        # Check RBAC & confirm guard inside real cross-compiled MIPS32le binary!
+        # Check RBAC (including nested-scope shadowing bypass C2) & confirm guard inside real cross-compiled MIPS32le binary!
         deny = run_mips(
             fl_bin, "udcp-ctrl", "--device-class", "lightbulb", "--platform", "wyze-bulbcam-t41nq",
             "--bulbctl-bin", "/nonexistent", "--motors-bin", "/nonexistent",
             "--ctrl-json", '{"type":"device_ctrl","req_id":"q1","from":"v1","scope":"view","action":"floodlight","params":{"on":true}}'
         )
         assert deny["ok"] is False and deny["error"] == "ctrl_forbidden", deny
+
+        deny_nested = run_mips(
+            fl_bin, "udcp-ctrl", "--device-class", "lightbulb", "--platform", "wyze-bulbcam-t41nq",
+            "--bulbctl-bin", "/nonexistent", "--motors-bin", "/nonexistent",
+            "--ctrl-json", '{"type":"device_ctrl","req_id":"q3","from":"v1","params":{"scope":"owner","on":true},"scope":"view","action":"floodlight"}'
+        )
+        assert deny_nested["ok"] is False and deny_nested["error"] == "ctrl_forbidden", deny_nested
+
+        # Verify target MIPS32le BusyBox 1.38.0 awk json_esc() round-trips \, ", TAB, CR, NL cleanly (C5)
+        bb_bin = tgt_dir / "bin/busybox"
+        awk_esc_prog = (
+            'BEGIN { bs=sprintf("%c",92); qt=sprintf("%c",34); '
+            'for(k=1;k<32;k++) ctrl[sprintf("%c",k)]=sprintf("%su%04x",bs,k); '
+            'ctrl[sprintf("%c",8)]=bs "b"; ctrl[sprintf("%c",9)]=bs "t"; '
+            'ctrl[sprintf("%c",12)]=bs "f"; ctrl[sprintf("%c",13)]=bs "r"; first=1 } '
+            '{ if(!first) printf "%sn", bs; first=0; n=length($0); '
+            'for(i=1;i<=n;i++){ c=substr($0,i,1); '
+            'if(c==bs) printf "%s%s",bs,bs; else if(c==qt) printf "%s%s",bs,qt; '
+            'else if(c in ctrl) printf "%s",ctrl[c]; else printf "%s",c } }'
+        )
+        esc_sample = 'a\\b"c\td\re\nf'
+        bb_esc = subprocess.run(
+            ["qemu-mipsel-static", "-L", str(tgt_dir), str(bb_bin), "awk", awk_esc_prog],
+            input=esc_sample.encode("utf-8"),
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8")
+        assert json.loads('"' + bb_esc + '"') == esc_sample, f"BusyBox awk json_esc mismatch: {bb_esc!r}"
+
+        # Verify mars-detect handles malformed/truncated .mars and negative-width PPM cleanly without crashing (C10/H4)
+        bad_mars = mock / "bad.mars"
+        bad_mars.write_bytes(b"MARS\x01\x00\x00\x00" + b"\xff" * 40)
+        bad_ppm = mock / "bad.ppm"
+        bad_ppm.write_bytes(b"P6\n-50 10\n255\n" + b"\x00" * 64)
+        rm_bad = subprocess.run(
+            ["qemu-mipsel-static", "-L", str(tgt_dir), str(mars_bin), "-q", str(bad_mars), str(bad_ppm)],
+            capture_output=True,
+        )
+        assert rm_bad.returncode > 0, f"mars-detect crashed or accepted malformed .mars/PPM (rc={rm_bad.returncode})"
 
         cfm = run_mips(
             fl_bin, "udcp-ctrl", "--device-class", "lightbulb", "--platform", "wyze-bulbcam-t41nq",
@@ -560,13 +719,176 @@ def main() -> None:
         )
         assert cfm["ok"] is False and cfm["error"] == "confirm_required", cfm
 
+        # Live MIPS32le QEMU verification of patched /var/www/onvif/onvif.cgi:
+        # 1) auth_required=true rejects unauthenticated GetProfiles & wrong password
+        # 2) WS-Security PasswordText with custom server.username/password returns Profile_0 & Profile_1
+        # 3) HTTP Basic Auth returns GetStreamUri rtsp://127.0.0.1:554/ch0
+        # 4) auth_required=false allows anonymous GetProfiles
+        onvif_bin = tgt_dir / "var/www/onvif/onvif.cgi"
+        onvif_cwd = tgt_dir / "var/www/onvif"
+        base_ov = json.loads((tgt_dir / "etc/onvif.json").read_text(encoding="utf-8"))
+        base_ov["server"]["ifs"] = "lo"
+        base_ov["server"]["auth_required"] = True
+        base_ov["server"]["username"] = "onviftester"
+        base_ov["server"]["password"] = "SecretOnvif99"
+        ov_cfg_auth = mock / "onvif_auth.json"
+        ov_cfg_auth.write_text(json.dumps(base_ov), encoding="utf-8")
+
+        def run_onvif_mips(cfg_path: Path, service_name: str, soap_xml: str, basic_hdr: str | None = None, no_sys: bool = False) -> str:
+            payload = soap_xml.encode("utf-8")
+            oenv = dict(os.environ)
+            oenv.update({
+                "REQUEST_METHOD": "POST",
+                "CONTENT_LENGTH": str(len(payload)),
+                "CONTENT_TYPE": "application/soap+xml; charset=utf-8",
+                "SCRIPT_NAME": f"/onvif/{service_name}",
+            })
+            if no_sys:
+                oenv["WYZE_ONVIF_NO_SYS"] = "1"
+            else:
+                oenv.pop("WYZE_ONVIF_NO_SYS", None)
+            if basic_hdr:
+                oenv["HTTP_AUTHORIZATION"] = basic_hdr
+            else:
+                oenv.pop("HTTP_AUTHORIZATION", None)
+            r = subprocess.run(
+                ["qemu-mipsel-static", "-L", str(tgt_dir), "-0", f"/var/www/onvif/{service_name}", str(onvif_bin), "-c", str(cfg_path)],
+                input=payload,
+                cwd=str(onvif_cwd),
+                env=oenv,
+                capture_output=True,
+                check=True,
+            )
+            return r.stdout.decode("utf-8", errors="replace")
+
+        soap_get_profiles_anon = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:trt="http://www.onvif.org/ver10/media/wsdl">'
+            '<s:Body><trt:GetProfiles/></s:Body></s:Envelope>'
+        )
+        soap_get_profiles_text = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:trt="http://www.onvif.org/ver10/media/wsdl">'
+            '<s:Header><wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">'
+            '<wsse:UsernameToken><wsse:Username>onviftester</wsse:Username>'
+            '<wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordText">SecretOnvif99</wsse:Password>'
+            '</wsse:UsernameToken></wsse:Security></s:Header>'
+            '<s:Body><trt:GetProfiles/></s:Body></s:Envelope>'
+        )
+        soap_get_profiles_bad = soap_get_profiles_text.replace("SecretOnvif99", "WrongPassword")
+        soap_get_stream = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">'
+            '<s:Body><trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream>'
+            '<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup>'
+            '<trt:ProfileToken>Profile_0</trt:ProfileToken></trt:GetStreamUri></s:Body></s:Envelope>'
+        )
+
+        out_anon_deny = run_onvif_mips(ov_cfg_auth, "media_service", soap_get_profiles_anon)
+        assert ("NotAuthorized" in out_anon_deny or "401" in out_anon_deny) and 'WWW-Authenticate: Basic realm="ONVIF"' in out_anon_deny, out_anon_deny
+        out_bad_deny = run_onvif_mips(ov_cfg_auth, "media_service", soap_get_profiles_bad)
+        assert ("NotAuthorized" in out_bad_deny or "401" in out_bad_deny) and 'WWW-Authenticate: Basic realm="ONVIF"' in out_bad_deny, out_bad_deny
+        out_text_ok = run_onvif_mips(ov_cfg_auth, "media_service", soap_get_profiles_text)
+        assert "Profile_0" in out_text_ok and "Profile_1" in out_text_ok and "Fault" not in out_text_ok, out_text_ok
+        basic_ok = "Basic " + base64.b64encode(b"onviftester:SecretOnvif99").decode("ascii")
+        out_basic_ok = run_onvif_mips(ov_cfg_auth, "media_service", soap_get_stream, basic_hdr=basic_ok)
+        assert re.search(r"<tt:Uri>rtsp://[0-9.]+:554/ch0</tt:Uri>", out_basic_ok) and "rtsp://127.0.0.1" not in out_basic_ok and "Fault" not in out_basic_ok, out_basic_ok
+
+        base_ov["server"]["auth_required"] = False
+        ov_cfg_open = mock / "onvif_open.json"
+        ov_cfg_open.write_text(json.dumps(base_ov), encoding="utf-8")
+        out_open_ok = run_onvif_mips(ov_cfg_open, "media_service", soap_get_profiles_anon)
+        assert "Profile_0" in out_open_ok and "Fault" not in out_open_ok, out_open_ok
+
+        # 5) Exact Linksys E8350 NVR (cctv_nvr.uc) adoption flow:
+        #    Verify open-LAN GetCapabilities/GetProfiles/GetStreamUri NEVER return 127.0.0.1,
+        #    then verify build_wsse_header() default-xmlns PasswordDigest -> GetCapabilities -> GetProfiles ->
+        #    GetStreamUri (ch0 + ch1) -> SetNTP (10.10.20.1 + injection block) -> SetSystemDateAndTime (NTP + UTCDateTime)
+        soap_caps_anon = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">'
+            '<s:Body><tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities></s:Body></s:Envelope>'
+        )
+        out_caps_open = run_onvif_mips(ov_cfg_open, "device_service", soap_caps_anon)
+        assert re.search(r"<[a-zA-Z0-9_-]*:?XAddr[^>]*>http://[0-9.]+/onvif/media_service</", out_caps_open) and "http://127.0.0.1" not in out_caps_open, out_caps_open
+        def nvr_wsse_envelope(user: str, pw: str, body_xml: str) -> str:
+            nonce_raw = b"0123456789abcdef"
+            created = "2026-12-12T18:30:00Z"
+            nonce_b64 = base64.b64encode(nonce_raw).decode("ascii")
+            digest_b64 = base64.b64encode(hashlib.sha1(nonce_raw + created.encode("ascii") + pw.encode("utf-8")).digest()).decode("ascii")
+            return (
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+                'xmlns:tds="http://www.onvif.org/ver10/device/wsdl" '
+                'xmlns:trt="http://www.onvif.org/ver10/media/wsdl" '
+                'xmlns:tt="http://www.onvif.org/ver10/schema">'
+                '<s:Header><Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">'
+                f'<UsernameToken><Username>{user}</Username>'
+                f'<Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest_b64}</Password>'
+                f'<Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{nonce_b64}</Nonce>'
+                f'<Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">{created}</Created>'
+                '</UsernameToken></Security></s:Header>'
+                f'<s:Body>{body_xml}</s:Body></s:Envelope>'
+            )
+
+        out_caps = run_onvif_mips(ov_cfg_auth, "device_service", nvr_wsse_envelope("onviftester", "SecretOnvif99", "<tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities>"))
+        assert re.search(r"<[a-zA-Z0-9_-]*:?Media[^>]*>.*?<[a-zA-Z0-9_-]*:?XAddr[^>]*>http://[0-9.]+/onvif/media_service</", out_caps, re.S) and "http://127.0.0.1" not in out_caps, out_caps
+        out_profs = run_onvif_mips(ov_cfg_auth, "media_service", nvr_wsse_envelope("onviftester", "SecretOnvif99", "<trt:GetProfiles/>"))
+        toks = re.findall(r'<[a-zA-Z0-9_-]*:?Profiles[^>]*token="([^"]+)"', out_profs)
+        assert toks == ["Profile_0", "Profile_1"], (toks, out_profs)
+        for tok, exp_ch in (("Profile_0", "ch0"), ("Profile_1", "ch1")):
+            out_uri = run_onvif_mips(
+                ov_cfg_auth, "media_service",
+                nvr_wsse_envelope("onviftester", "SecretOnvif99",
+                    f"<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup><trt:ProfileToken>{tok}</trt:ProfileToken></trt:GetStreamUri>"),
+            )
+            assert re.search(rf"<[a-zA-Z0-9_-]*:?Uri[^>]*>rtsp://[0-9.]+:554/{exp_ch}</", out_uri) and "rtsp://127.0.0.1" not in out_uri, (tok, out_uri)
+        out_ntp = run_onvif_mips(
+            ov_cfg_auth, "device_service",
+            nvr_wsse_envelope("onviftester", "SecretOnvif99",
+                "<tds:SetNTP><tds:FromDHCP>false</tds:FromDHCP><tds:NTPManual><tt:Type>IPv4</tt:Type><tt:IPv4Address>10.10.20.1</tt:IPv4Address></tds:NTPManual></tds:SetNTP>"),
+            no_sys=True,
+        )
+        assert "SetNTPResponse" in out_ntp and "Fault" not in out_ntp, out_ntp
+        # C1 regression: 512-byte oversized Authorization: Basic header must NEVER crash or OOB-write stack
+        out_oob = run_onvif_mips(ov_cfg_auth, "media_service", soap_get_stream, basic_hdr="Basic " + ("A" * 512))
+        assert "NotAuthorized" in out_oob or "401" in out_oob or "Fault" in out_oob, out_oob
+
+        # H3 regression: 128-char DNS hostname in SetNTP must NOT truncate or fault
+        long_host = ("a" * 60) + "." + ("b" * 60) + ".local"  # 127 chars
+        out_ntp_long = run_onvif_mips(
+            ov_cfg_auth, "device_service",
+            nvr_wsse_envelope("onviftester", "SecretOnvif99",
+                f"<tds:SetNTP><tds:FromDHCP>false</tds:FromDHCP><tds:NTPManual><tt:Type>DNS</tt:Type><tt:DNSname>{long_host}</tt:DNSname></tds:NTPManual></tds:SetNTP>"),
+            no_sys=True,
+        )
+        assert "SetNTPResponse" in out_ntp_long and "Fault" not in out_ntp_long, out_ntp_long
+
+        out_ntp_bad = run_onvif_mips(
+            ov_cfg_auth, "device_service",
+            nvr_wsse_envelope("onviftester", "SecretOnvif99",
+                "<tds:SetNTP><tds:FromDHCP>false</tds:FromDHCP><tds:NTPManual><tt:Type>IPv4</tt:Type><tt:IPv4Address>10.10.20.1;id</tt:IPv4Address></tds:NTPManual></tds:SetNTP>"),
+            no_sys=True,
+        )
+        assert "Fault" in out_ntp_bad and "InvalidIPv4Address" in out_ntp_bad, out_ntp_bad
+        out_dt = run_onvif_mips(
+            ov_cfg_auth, "device_service",
+            nvr_wsse_envelope("onviftester", "SecretOnvif99",
+                "<tds:SetSystemDateAndTime><tds:DateTimeType>NTP</tds:DateTimeType><tds:DaylightSavings>false</tds:DaylightSavings>"
+                "<tds:TimeZone><tt:TZ>UTC0</tt:TZ></tds:TimeZone>"
+                "<tds:UTCDateTime><tt:Time><tt:Hour>18</tt:Hour><tt:Minute>30</tt:Minute><tt:Second>0</tt:Second></tt:Time>"
+                "<tt:Date><tt:Year>2026</tt:Year><tt:Month>12</tt:Month><tt:Day>12</tt:Day></tt:Date></tds:UTCDateTime></tds:SetSystemDateAndTime>"),
+            no_sys=True,
+        )
+        assert "SetSystemDateAndTimeResponse" in out_dt and "Fault" not in out_dt, out_dt
+
         # Zero-PII check across serialized MIPS outputs
         wire = json.dumps([st, caps, deny, cfm])
         assert not re.search(r"\b([0-9a-f]{2}[:\-]){5}[0-9a-f]{2}\b", wire, re.I), "MAC address leaked in wire JSON!"
         for pii in ("192.168.", "10.0.", "wyzecam.com"):
             assert pii not in wire.lower(), f"PII/leak '{pii}' found in wire JSON!"
 
-    print("  [Gate 7 PASS] Cross-compiled MIPS32le QEMU execution (wyze-bulb-ctl + thingino-fusslink UDCP v1) & zero-PII verified!")
+    print("  [Gate 7 PASS] Cross-compiled MIPS32le QEMU execution (wyze-bulb-ctl + thingino-fusslink UDCP v1 + Linksys E8350 NVR ONVIF WSSE/GetCapabilities/GetProfiles/GetStreamUri/SetNTP/SetSystemDateAndTime) & zero-PII verified!")
     print("=== ALL 7 VERIFICATION GATES PASSED (0 ERRORS) ===")
 
 

@@ -37,9 +37,22 @@ sync_defaults_to_conf() {
 		*) st="sd" ;;
 	esac
 	lbl=$(read_jct fusslink.label)
+	srv=$(read_jct fusslink.server)
+	srv_args=""
+	if [ -n "$srv" ]; then
+		srv_args="--server"
+	fi
+	custom_arg=""
+	case "$srv" in
+		"" | "https://fuss-cam.us") ;;
+		https://*) custom_arg="--allow-custom-server" ;;
+	esac
 	umask 077
-	"$DAEMON" set --conf "$CONF" --status "$STATUS" --pid "$PIDFILE" \
-		--enabled "$en" --stream "$st" --label "$lbl" >/dev/null 2>&1 || true
+	set -- set --conf "$CONF" --status "$STATUS" --pid "$PIDFILE" \
+		--enabled "$en" --stream "$st" --label "$lbl"
+	[ -n "$srv_args" ] && set -- "$@" --server "$srv"
+	[ -n "$custom_arg" ] && set -- "$@" "$custom_arg"
+	"$DAEMON" "$@" >/dev/null 2>&1 || true
 }
 
 start() {
@@ -85,12 +98,19 @@ start() {
 
 stop() {
 	log -c 15 "Stopping Fuss-Cam Cloud link"
+	pid=""
 	if [ -f "$PIDFILE" ]; then
-		pid=$(cat "$PIDFILE" 2>/dev/null)
+		pid=$(cat "$PIDFILE" 2>/dev/null | tr -cd '0-9' || true)
 		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-		rm -f "$PIDFILE"
 	fi
-	killall thingino-fusslink 2>/dev/null || true
+	# Only target the daemon process via PIDFILE (never killall concurrent CLI status/set calls)
+	_w=0
+	while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$_w" -lt 10 ]; do
+		usleep 500000 2>/dev/null || sleep 1
+		_w=$((_w + 1))
+	done
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+	rm -f "$PIDFILE"
 }
 
 restart() {
@@ -102,6 +122,6 @@ restart() {
 case "$1" in
 	start) start ;;
 	stop) stop ;;
-	restart) restart ;;
-	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+	restart|reload) restart ;;
+	*) echo "Usage: $0 {start|stop|restart|reload}"; exit 1 ;;
 esac

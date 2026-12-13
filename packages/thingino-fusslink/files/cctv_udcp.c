@@ -9,32 +9,57 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Minimal safe JSON string/bool/int extractor (no malloc, bounded scan) */
+/* Minimal safe depth-aware JSON key finder (no malloc, bounded to enclosing '{...}' at depth 1).
+ * Prevents nested-object key shadowing (e.g. client-controlled params.scope overriding top-level scope)
+ * and prevents sub-object lookups from leaking into outer JSON keys. */
 static const char *find_json_key(const char *json, const char *key) {
     if (!json || !key || !key[0]) return NULL;
     size_t klen = strlen(key);
     const char *p = json;
+    while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (*p != '{') return NULL;
+    int depth = 0;
+    int expect_key = 0;
     while (*p) {
-        if (*p == '"') {
+        char ch = *p;
+        if (ch == '"') {
             const char *start = p + 1;
             const char *q = start;
             while (*q && *q != '"') {
                 if (*q == '\\' && q[1]) q += 2;
                 else q++;
             }
-            if (*q == '"' && (size_t)(q - start) == klen && memcmp(start, key, klen) == 0) {
-                const char *after = q + 1;
-                while (*after && (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n')) after++;
-                if (*after == ':') {
-                    after++;
-                    while (*after && (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n')) after++;
-                    return after;
+            const char *after = (*q == '"') ? q + 1 : q;
+            if (depth == 1 && expect_key && *q == '"') {
+                const char *c = after;
+                while (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') c++;
+                if (*c == ':') {
+                    if ((size_t)(q - start) == klen && memcmp(start, key, klen) == 0) {
+                        c++;
+                        while (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') c++;
+                        return c;
+                    }
+                    expect_key = 0;
                 }
             }
-            p = (*q == '"') ? q + 1 : q;
-        } else {
-            p++;
+            p = after;
+            continue;
         }
+        if (ch == '{') {
+            depth++;
+            if (depth == 1) expect_key = 1;
+        } else if (ch == '}') {
+            depth--;
+            if (depth <= 0) break;
+        } else if (ch == '[') {
+            depth++;
+        } else if (ch == ']') {
+            depth--;
+            if (depth < 0) break;
+        } else if (ch == ',' && depth == 1) {
+            expect_key = 1;
+        }
+        p++;
     }
     return NULL;
 }
@@ -104,7 +129,8 @@ const char *udcp_valid_device_class(const char *raw) {
 udcp_scope_t udcp_parse_scope(const char *s) {
     if (!s) return UDCP_SCOPE_NONE;
     if (strcmp(s, "owner") == 0) return UDCP_SCOPE_OWNER;
-    if (strcmp(s, "control") == 0 || strcmp(s, "ptz") == 0 || strcmp(s, "view_ptz") == 0)
+    if (strcmp(s, "control") == 0 || strcmp(s, "ptz") == 0 || strcmp(s, "view_ptz") == 0 ||
+        strcmp(s, "view_audio_ptz") == 0)
         return UDCP_SCOPE_CONTROL;
     if (strcmp(s, "view") == 0 || strcmp(s, "view_audio") == 0)
         return UDCP_SCOPE_VIEW;
@@ -294,21 +320,27 @@ static int valid_tri_mode(const char *m) {
     return strcmp(m, "auto") == 0 || strcmp(m, "on") == 0 || strcmp(m, "off") == 0;
 }
 
+static int valid_front_led_mode(const char *m) {
+    return valid_tri_mode(m) || strcmp(m, "blue") == 0 || strcmp(m, "red") == 0 || strcmp(m, "purple") == 0;
+}
+
 static int valid_speak_action(const char *a) {
     return strcmp(a, "now") == 0 || strcmp(a, "on") == 0 || strcmp(a, "off") == 0;
 }
+
+#define UDCP_SET_ERR(msg) do { if (err_out && err_sz > 0) snprintf(err_out, err_sz, "%s", (msg)); } while (0)
 
 int udcp_authorize_ctrl(const udcp_caps_t *caps, const udcp_ctrl_req_t *req,
                         char *err_out, size_t err_sz) {
     if (err_out && err_sz > 0) err_out[0] = '\0';
     if (!caps || !req || req->action == UDCP_ACT_INVALID) {
-        snprintf(err_out, err_sz, "invalid_action");
+        UDCP_SET_ERR("invalid_action");
         return -1;
     }
 
     udcp_scope_t min_sc = udcp_action_min_scope(req->action);
     if (req->scope < min_sc) {
-        snprintf(err_out, err_sz, "%s", min_sc == UDCP_SCOPE_OWNER ? "owner_only" : "ctrl_forbidden");
+        UDCP_SET_ERR(min_sc == UDCP_SCOPE_OWNER ? "owner_only" : "ctrl_forbidden");
         return -1;
     }
 
@@ -328,44 +360,47 @@ int udcp_authorize_ctrl(const udcp_caps_t *caps, const udcp_ctrl_req_t *req,
         case UDCP_ACT_OTA_STATUS:    need = UDCP_CTRL_OTA_STATUS; break;
         case UDCP_ACT_REBOOT:        need = UDCP_CTRL_REBOOT; break;
         case UDCP_ACT_FACTORY_RESET: need = UDCP_CTRL_FACTORY_RESET; break;
-        default:                     snprintf(err_out, err_sz, "invalid_action"); return -1;
+        default:                     UDCP_SET_ERR("invalid_action"); return -1;
     }
     if (need && (caps->mask & need) == 0) {
-        snprintf(err_out, err_sz, "ctrl_unsupported");
+        UDCP_SET_ERR("ctrl_unsupported");
         return -1;
     }
 
     /* Parameter validation */
     switch (req->action) {
         case UDCP_ACT_SIREN:
-            if (!req->has_on) { snprintf(err_out, err_sz, "invalid_params"); return -1; }
+            if (!req->has_on) { UDCP_SET_ERR("invalid_params"); return -1; }
             if (req->has_duration && (req->duration_sec < 1 || req->duration_sec > 60)) {
-                snprintf(err_out, err_sz, "invalid_params");
+                UDCP_SET_ERR("invalid_params");
                 return -1;
             }
             break;
         case UDCP_ACT_FLOODLIGHT:
         case UDCP_ACT_BLE_SETUP:
-            if (!req->has_on) { snprintf(err_out, err_sz, "invalid_params"); return -1; }
+            if (!req->has_on) { UDCP_SET_ERR("invalid_params"); return -1; }
             break;
         case UDCP_ACT_IR_MODE:
+            if (!valid_tri_mode(req->mode)) { UDCP_SET_ERR("invalid_params"); return -1; }
+            break;
         case UDCP_ACT_FRONT_LED:
-            if (!valid_tri_mode(req->mode)) { snprintf(err_out, err_sz, "invalid_params"); return -1; }
+            if (!valid_front_led_mode(req->mode)) { UDCP_SET_ERR("invalid_params"); return -1; }
             break;
         case UDCP_ACT_AI_DETECT:
-            if (!req->has_enabled) { snprintf(err_out, err_sz, "invalid_params"); return -1; }
+            if (!req->has_enabled) { UDCP_SET_ERR("invalid_params"); return -1; }
             break;
         case UDCP_ACT_SPEAK_IP:
-            if (!valid_speak_action(req->sub_action)) { snprintf(err_out, err_sz, "invalid_params"); return -1; }
+            if (!valid_speak_action(req->sub_action)) { UDCP_SET_ERR("invalid_params"); return -1; }
             break;
         case UDCP_ACT_FACTORY_RESET:
-            if (strcmp(req->confirm, "RESET") != 0) { snprintf(err_out, err_sz, "confirm_required"); return -1; }
+            if (strcmp(req->confirm, "RESET") != 0) { UDCP_SET_ERR("confirm_required"); return -1; }
             break;
         default:
             break;
     }
     return 0;
 }
+#undef UDCP_SET_ERR
 
 static int buf_appendf(char *buf, size_t sz, size_t *pos, const char *fmt, ...) {
     if (*pos >= sz) return -1;
@@ -461,7 +496,7 @@ int udcp_format_state(const udcp_state_t *st, char *out, size_t outsz) {
         return -1;
     if (st->ir_mode[0] && valid_tri_mode(st->ir_mode))
         if (buf_appendf(out, outsz, &pos, ",\"ir_mode\":\"%s\"", st->ir_mode) != 0) return -1;
-    if (st->front_led[0] && valid_tri_mode(st->front_led))
+    if (st->front_led[0] && valid_front_led_mode(st->front_led))
         if (buf_appendf(out, outsz, &pos, ",\"front_led\":\"%s\"", st->front_led) != 0) return -1;
     if (st->has_floodlight)
         if (buf_appendf(out, outsz, &pos, ",\"floodlight\":%s", st->floodlight ? "true" : "false") != 0) return -1;

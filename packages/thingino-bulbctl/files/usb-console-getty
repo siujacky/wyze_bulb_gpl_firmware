@@ -9,16 +9,23 @@ while [ ! -c /dev/ttyGS0 ]; do
 done
 
 CONF_FILE="/etc/wyze-console-auth.conf"
+THINGINO_JSON="/etc/thingino.json"
 require_login=0
+v=""
 if [ -f "$CONF_FILE" ]; then
 	v=$(awk -F= '$1 == "auth" { print $2; exit }' "$CONF_FILE" | tr -d '\r\n')
-	[ "$v" = "1" ] && require_login=1
 fi
+if [ -z "$v" ] && command -v jct >/dev/null 2>&1 && [ -f "$THINGINO_JSON" ]; then
+	jv=$(jct "$THINGINO_JSON" get console.require_login 2>/dev/null | tr -d '\r\n"')
+	[ "$jv" = "true" ] && v="1"
+	[ "$jv" = "false" ] && v="0"
+fi
+[ "$v" = "1" ] && require_login=1
 
 if [ "$require_login" = "1" ]; then
 	/sbin/getty -L ttyGS0 115200 vt100
 else
-	export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/tmp"
+	export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 	export HOME="/root"
 	export TERM="vt100"
 	export debug=1

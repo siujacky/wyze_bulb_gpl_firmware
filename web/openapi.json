@@ -3,16 +3,56 @@
   "info": {
     "title": "Wyze Bulb Cam Thingino GPL Open Camera API",
     "version": "1.0.0",
-    "description": "HTTP (:80) and mbedTLS HTTPS (:443) REST API for Wyze Bulb Cam (Ingenic T41NQ, GC3003A, ATBM6062S) with E26 white floodlight PWM/GPIO dimming, IR-cut night vision, deterrent siren, UDCP v1 Fuss-Cam Cloud (air-gapped enabled=0 by default, HTTP 403 until admin password is set), RTSP (:554/ch0 & /ch1), and ONVIF."
+    "description": "HTTP (:80) and mbedTLS HTTPS (:443) REST API for Wyze Bulb Cam (Ingenic T41NQ, GC3003A, ATBM6062S) with E26 white floodlight PWM7 dimming, IR-cut night vision, deterrent siren, UDCP v1 Fuss-Cam Cloud (air-gapped enabled=0 by default, HTTP 403 until admin password is set), configurable HTTP Basic Auth, configurable RTSP (:554/ch0 & /ch1), and configurable ONVIF."
+  },
+  "security": [
+    {
+      "BasicAuth": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BasicAuth": {
+        "type": "http",
+        "scheme": "basic"
+      }
+    },
+    "parameters": {
+      "CsrfHeader": {
+        "name": "X-CCTV-Request",
+        "in": "header",
+        "required": true,
+        "description": "CSRF protection header required on all POST/DELETE endpoints (value: 1)",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "1"
+          ]
+        }
+      }
+    }
   },
   "paths": {
     "/api/status": {
       "get": {
-        "summary": "Device status, firmware version, air-gap state, and capabilities",
-        "description": "Device status, firmware version, air-gap state, and capabilities",
+        "summary": "Device status, LAN IP, firmware version, air-gap state, and capabilities",
+        "description": "Device status, LAN IP, firmware version, air-gap state, and capabilities",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }
@@ -23,7 +63,20 @@
         "description": "Read E26 floodlight bulb, brightness, IR mode, status LED, and siren state",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -32,9 +85,33 @@
         "description": "Control E26 floodlight, brightness (1-100), IR mode, status LED, or siren",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -68,22 +145,59 @@
     },
     "/api/config": {
       "get": {
-        "summary": "Read camera, OSD, network, and bulb backend configuration",
-        "description": "Read camera, OSD, network, and bulb backend configuration",
+        "summary": "Read camera, OSD watermark, network, lighting, and bulb backend configuration",
+        "description": "Read camera, OSD watermark, network, lighting, and bulb backend configuration",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
       "post": {
-        "summary": "Update camera name, OSD label, flip, bulb driver backend, or IPv4 settings",
-        "description": "Update camera name, OSD label, flip, bulb driver backend, or IPv4 settings",
+        "summary": "Update camera name, OSD watermark enable/label, flip, NTP/TZ, LED/floodlight/brightness, bulb driver backend, or IPv4 settings",
+        "description": "Update camera name, OSD watermark enable/label, flip, NTP/TZ, LED/floodlight/brightness, bulb driver backend, or IPv4 settings",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -93,7 +207,28 @@
                   "name": {
                     "type": "string"
                   },
+                  "osd_enabled": {
+                    "type": "string"
+                  },
                   "osd_label": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "ntp": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "led": {
+                    "type": "string"
+                  },
+                  "floodlight": {
+                    "type": "string"
+                  },
+                  "brightness": {
                     "type": "string"
                   },
                   "hflip": {
@@ -139,7 +274,23 @@
         "description": "Read Fuss-Cam Cloud (UDCP v1) status (HTTP 403 until admin password is set)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -148,9 +299,36 @@
         "description": "Configure, pair, or unpair Fuss-Cam Cloud (HTTP 403 until admin password is set)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "502": {
+            "description": "Bad Gateway"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -185,7 +363,23 @@
         "description": "Check whether a custom self-hosted Root CA PEM is installed",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -194,9 +388,33 @@
         "description": "Upload or clear custom self-hosted Root CA PEM (HTTP 403 until admin password is set)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -222,7 +440,20 @@
         "description": "Scan nearby 2.4 GHz Wi-Fi networks (ATBM6062S live wpa_cli/iwlist or pre-AP cache)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }
@@ -233,7 +464,20 @@
         "description": "Read Wi-Fi connection status, mode (portal/client), SSID, IPv4, RSSI, and apply progress",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -242,9 +486,33 @@
         "description": "Validate, save, and apply 2.4 GHz Wi-Fi STA credentials (tears down Setup AP and switches to STA)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -270,7 +538,20 @@
         "description": "Read configured IANA/POSIX time zone, NTP server, and current UTC clock",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -279,9 +560,33 @@
         "description": "Configure IANA/POSIX time zone and NTP server (persisted via Thingino timectl)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -305,20 +610,354 @@
       }
     },
     "/api/password": {
-      "post": {
-        "summary": "Set local admin/root password (min 8 chars; unlocks /api/fusscam and auto-enables Dropbear SSH)",
-        "description": "Set local admin/root password (min 8 chars; unlocks /api/fusscam and auto-enables Dropbear SSH)",
+      "get": {
+        "summary": "Read Web UI/API Basic Auth status, admin username, and RTSP/ONVIF sync preference",
+        "description": "Read Web UI/API Basic Auth status, admin username, and RTSP/ONVIF sync preference",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        }
+      },
+      "post": {
+        "summary": "Set admin username/password (protects Web UI, REST API, SSH, Fuss-Cam, and optionally syncs RTSP/ONVIF) or remove password (action=clear)",
+        "description": "Set admin username/password (protects Web UI, REST API, SSH, Fuss-Cam, and optionally syncs RTSP/ONVIF) or remove password (action=clear)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "description": "Conflict"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
                 "type": "object",
                 "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "admin_user": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "admin_pass": {
+                    "type": "string"
+                  },
+                  "sync_rtsp_onvif": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth": {
+      "get": {
+        "summary": "Read Web UI/API Basic Auth status, admin username, and RTSP/ONVIF sync preference",
+        "description": "Read Web UI/API Basic Auth status, admin username, and RTSP/ONVIF sync preference",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        }
+      },
+      "post": {
+        "summary": "Set admin username/password (protects Web UI, REST API, SSH, Fuss-Cam, and optionally syncs RTSP/ONVIF) or remove password (action=clear)",
+        "description": "Set admin username/password (protects Web UI, REST API, SSH, Fuss-Cam, and optionally syncs RTSP/ONVIF) or remove password (action=clear)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "admin_user": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "admin_pass": {
+                    "type": "string"
+                  },
+                  "sync_rtsp_onvif": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rtsp": {
+      "get": {
+        "summary": "Read RTSP authentication requirement, auth mode (digest, both, or basic), username, port, and stream paths (never returns plaintext password)",
+        "description": "Read RTSP authentication requirement, auth mode (digest, both, or basic), username, port, and stream paths (never returns plaintext password)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        }
+      },
+      "post": {
+        "summary": "Configure RTSP authentication, auth mode (digest|both|basic), username, password, port, and ch0/ch1 endpoints (updates ONVIF URIs and restarts Prudynt)",
+        "description": "Configure RTSP authentication, auth mode (digest|both|basic), username, password, port, and ch0/ch1 endpoints (updates ONVIF URIs and restarts Prudynt)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "auth_required": {
+                    "type": "string"
+                  },
+                  "auth_mode": {
+                    "type": "string"
+                  },
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "string"
+                  },
+                  "ch0_path": {
+                    "type": "string"
+                  },
+                  "ch1_path": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/onvif": {
+      "get": {
+        "summary": "Read ONVIF enabled state, WS-Discovery, events, Media2, auth requirement, and credential sync mode",
+        "description": "Read ONVIF enabled state, WS-Discovery, events, Media2, auth requirement, and credential sync mode",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        }
+      },
+      "post": {
+        "summary": "Enable/disable ONVIF, WS-Discovery, events, Media2 (H.265), authentication requirement, or custom ONVIF username/password",
+        "description": "Enable/disable ONVIF, WS-Discovery, events, Media2 (H.265), authentication requirement, or custom ONVIF username/password",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "string"
+                  },
+                  "discovery": {
+                    "type": "string"
+                  },
+                  "events": {
+                    "type": "string"
+                  },
+                  "media2": {
+                    "type": "string"
+                  },
+                  "auth_required": {
+                    "type": "string"
+                  },
+                  "sync_rtsp": {
+                    "type": "string"
+                  },
+                  "username": {
+                    "type": "string"
+                  },
                   "password": {
                     "type": "string"
                   }
@@ -335,18 +974,55 @@
         "description": "Read Dropbear SSH enabled state and authorized keys count",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
       "post": {
-        "summary": "Enable/disable Dropbear SSH and update Ed25519 authorized_keys",
-        "description": "Enable/disable Dropbear SSH and update Ed25519 authorized_keys",
+        "summary": "Enable/disable Dropbear SSH (requires admin password or SSH key) and update Ed25519 authorized_keys",
+        "description": "Enable/disable Dropbear SSH (requires admin password or SSH key) and update Ed25519 authorized_keys",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -372,7 +1048,20 @@
         "description": "Read serial console (UART ttyS1 & USB ttyGS0) login-prompt state",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -381,9 +1070,33 @@
         "description": "Enable or disable login prompt on UART & USB serial consoles",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -402,24 +1115,95 @@
     },
     "/api/stream.mp4": {
       "get": {
-        "summary": "Live hardware H.264 fragmented MP4 stream (stream=sd 640x360 ch1 or stream=hd 1920x1080 ch0 + AAC)",
-        "description": "Live hardware H.264 fragmented MP4 stream (stream=sd 640x360 ch1 or stream=hd 1920x1080 ch0 + AAC)",
+        "summary": "Live hardware H.264/H.265 fragmented MP4 stream (stream=sd 640x360 ch1 or stream=hd 1920x1080 ch0 + AAC)",
+        "description": "Live hardware H.264/H.265 fragmented MP4 stream (stream=sd 640x360 ch1 or stream=hd 1920x1080 ch0 + AAC)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "503": {
+            "description": "Service Unavailable"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": false,
+            "description": "sd or hd",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ch",
+            "in": "query",
+            "required": false,
+            "description": "0 or 1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/stream.mjpg": {
       "get": {
-        "summary": "Live multipart MJPEG fallback stream for browsers without MSE H.264 support (stream=sd or stream=hd)",
-        "description": "Live multipart MJPEG fallback stream for browsers without MSE H.264 support (stream=sd or stream=hd)",
+        "summary": "Live multipart MJPEG fallback stream for browsers without MSE support (stream=sd or stream=hd)",
+        "description": "Live multipart MJPEG fallback stream for browsers without MSE support (stream=sd or stream=hd)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "multipart/x-mixed-replace": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": false,
+            "description": "sd or hd",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ch",
+            "in": "query",
+            "required": false,
+            "description": "0 or 1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/talk": {
@@ -428,7 +1212,20 @@
         "description": "Check two-way speaking speaker output readiness (/run/prudynt/audio_out, 16 kHz mono s16le PCM)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -437,20 +1234,170 @@
         "description": "Stream raw 16 kHz mono signed 16-bit LE PCM audio chunk to camera speaker PA (GPIO 63) or stop (?action=stop)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "413": {
+            "description": "Payload Too Large"
+          },
+          "503": {
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "description": "Gateway Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "description": "stop to end playback",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rate",
+            "in": "query",
+            "required": false,
+            "description": "Sample rate 8000-48000 (default 16000)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "append",
+            "in": "query",
+            "required": false,
+            "description": "1 to queue, 0 to replace",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
           }
         }
       }
     },
-    "/api/snapshot.jpg": {
+    "/api/snapshot": {
       "get": {
-        "summary": "Capture current JPEG snapshot from Prudynt-T",
-        "description": "Capture current JPEG snapshot from Prudynt-T",
+        "summary": "Alias for /api/snapshot.jpg (NVR snapshot probe compatibility; supports ?token=<thingino-api.key>)",
+        "description": "Alias for /api/snapshot.jpg (NVR snapshot probe compatibility; supports ?token=<thingino-api.key>)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": false,
+            "description": "hd or sd",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "description": "Optional ONVIF API token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/snapshot.jpg": {
+      "get": {
+        "summary": "Capture current JPEG snapshot from Prudynt-T (supports ?token=<thingino-api.key> for ONVIF GetSnapshotUri)",
+        "description": "Capture current JPEG snapshot from Prudynt-T (supports ?token=<thingino-api.key> for ONVIF GetSnapshotUri)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        },
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": false,
+            "description": "hd or sd",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "description": "Optional ONVIF API token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/events": {
@@ -459,18 +1406,44 @@
         "description": "List recent UDCP v1 camera events (/run/fusslink/events.jsonl)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }
     },
     "/api/ai/live": {
       "get": {
-        "summary": "Ultra-fast live T41 NNA detection feed (<5 ms, enables adaptive ~3 FPS tracking while polled)",
-        "description": "Ultra-fast live T41 NNA detection feed (<5 ms, enables adaptive ~3 FPS tracking while polled)",
+        "summary": "Ultra-fast live T41 NNA detection feed (<5 ms, enables adaptive ~3 FPS tracking while polled and AI is enabled)",
+        "description": "Ultra-fast live T41 NNA detection feed (<5 ms, enables adaptive ~3 FPS tracking while polled and AI is enabled)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }
@@ -481,7 +1454,20 @@
         "description": "Read Ingenic T41 NNA hardware status, Mars model state, config, webhook, and latest object detections",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -490,9 +1476,36 @@
         "description": "Configure T41 NNA AI detection/webhook or trigger immediate inference (action=detect) or webhook test (action=test_webhook)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "503": {
+            "description": "Service Unavailable"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -542,7 +1555,20 @@
         "description": "List saved T41 NNA AI detection events (microSD or RAM ring)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -551,9 +1577,33 @@
         "description": "Clear saved AI detection events (action=clear)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -570,13 +1620,34 @@
         }
       },
       "delete": {
-        "summary": "Delete all saved AI detection snapshots and metadata",
-        "description": "Delete all saved AI detection snapshots and metadata",
+        "summary": "Delete all saved AI detection snapshots, clips, and metadata",
+        "description": "Delete all saved AI detection snapshots, clips, and metadata",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ]
       }
     },
     "/api/ai/event.jpg": {
@@ -585,9 +1656,40 @@
         "description": "Download saved JPEG snapshot for a specific AI event (?id=<event_id>)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "description": "AI event identifier (e.g. ai-1700000001)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/ai/model": {
@@ -596,7 +1698,51 @@
         "description": "Upload raw binary .mars neural network model (<=4 MiB, MARS magic verified) to /etc/models/tinydet.mars",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload Too Large"
+          },
+          "507": {
+            "description": "Insufficient Storage"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
           }
         }
       }
@@ -607,7 +1753,20 @@
         "description": "Read OpenIMP video stream (codec, resolution, bitrate, fps) and open-tx-isp IQ settings",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
@@ -616,9 +1775,33 @@
         "description": "Configure OpenIMP codec (H264/H265), resolution (1080p/720p/3mp), bitrate, fps, and live ISP IQ (brightness/contrast/saturation/sharpness)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -662,7 +1845,20 @@
         "description": "Query Thingino firmware version, staged OTA image, and bootloader-safe flash progress",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }
@@ -673,7 +1869,51 @@
         "description": "Stream raw binary firmware image (<=16 MiB: full .bin, rootfs.squashfs, or uImage) to RAM and verify magic/bounds",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload Too Large"
+          },
+          "507": {
+            "description": "Insufficient Storage"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
           }
         }
       }
@@ -684,9 +1924,33 @@
         "description": "Flash staged kernel/rootfs update while keeping bootloader mtd0/mtd1 untouched (REQUIRES confirm=FLASH)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -712,18 +1976,55 @@
         "description": "Read USB composite gadget, microSD/RAM-drive mount/export state, active mode, and staged images",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       },
       "post": {
-        "summary": "Switch USB storage mode (off|manual|auto_rw|auto_ro), export SD (rw|ro), export/free 20 MiB USB RAM drive (no SD needed), disconnect USB & mount, or flash (requires confirm=FLASH)",
-        "description": "Switch USB storage mode (off|manual|auto_rw|auto_ro), export SD (rw|ro), export/free 20 MiB USB RAM drive (no SD needed), disconnect USB & mount, or flash (requires confirm=FLASH)",
+        "summary": "Switch USB storage mode (off|manual|auto_rw|auto_ro), export SD (rw|ro), export/free 20 MiB USB RAM drive (no SD needed), disconnect USB & mount, or bootloader-safe flash (requires confirm=FLASH)",
+        "description": "Switch USB storage mode (off|manual|auto_rw|auto_ro), export SD (rw|ro), export/free 20 MiB USB RAM drive (no SD needed), disconnect USB & mount, or bootloader-safe flash (requires confirm=FLASH)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -748,9 +2049,6 @@
                   "wipe_data": {
                     "type": "string"
                   },
-                  "full": {
-                    "type": "string"
-                  },
                   "confirm": {
                     "type": "string"
                   }
@@ -767,18 +2065,185 @@
         "description": "Read-only T41NQ GPIO/PWM/sensor/Wi-Fi hardware probe JSON",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }
     },
     "/api/debug": {
       "get": {
-        "summary": "Read system diagnostics, memory, and recent sanitized logs",
-        "description": "Read system diagnostics, memory, and recent sanitized logs",
+        "summary": "Read system diagnostics, Wi-Fi RSSI, memory, and uptime",
+        "description": "Read system diagnostics, Wi-Fi RSSI, memory, and uptime",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        }
+      }
+    },
+    "/api/adopt/info": {
+      "get": {
+        "summary": "Read unauthenticated NVR managed-adoption identity, platform, RTSP paths, and lightbulb capabilities",
+        "description": "Read unauthenticated NVR managed-adoption identity, platform, RTSP paths, and lightbulb capabilities",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/adopt": {
+      "post": {
+        "summary": "Adopt camera into Fuss NVR managed mode: lock local Web UI splash, set NVR-managed admin/RTSP/ONVIF password, and sync name/NTP/TZ",
+        "description": "Adopt camera into Fuss NVR managed mode: lock local Web UI splash, set NVR-managed admin/RTSP/ONVIF password, and sync name/NTP/TZ",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nvr_host": {
+                    "type": "string"
+                  },
+                  "nvr_ip": {
+                    "type": "string"
+                  },
+                  "admin_user": {
+                    "type": "string"
+                  },
+                  "admin_pass": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "ntp": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/unadopt": {
+      "post": {
+        "summary": "Release camera from Fuss NVR managed mode and re-enable local Web UI (optionally clearing admin/RTSP/ONVIF auth)",
+        "description": "Release camera from Fuss NVR managed mode and re-enable local Web UI (optionally clearing admin/RTSP/ONVIF auth)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "clear_auth": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -789,20 +2254,57 @@
         "description": "Read first-boot setup info and cached 2.4 GHz Wi-Fi scan",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }
     },
     "/api/setup": {
       "post": {
-        "summary": "Apply first-boot Wi-Fi, admin password, timezone, and optional relay URL",
-        "description": "Apply first-boot Wi-Fi, admin password, timezone, and optional relay URL",
+        "summary": "Apply first-boot Wi-Fi, admin username/password, timezone, and optional relay URL",
+        "description": "Apply first-boot Wi-Fi, admin username/password, timezone, and optional relay URL",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -816,6 +2318,9 @@
                     "type": "string"
                   },
                   "name": {
+                    "type": "string"
+                  },
+                  "admin_user": {
                     "type": "string"
                   },
                   "admin_pass": {
@@ -843,9 +2348,30 @@
         "description": "Schedule clean device reboot",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ]
       }
     },
     "/api/factory_reset": {
@@ -854,9 +2380,33 @@
         "description": "Factory reset device (REQUIRES confirm=RESET)",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfHeader"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
@@ -879,7 +2429,20 @@
         "description": "Download OpenAPI 3.0.3 schema JSON",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "405": {
+            "description": "Method Not Allowed"
           }
         }
       }

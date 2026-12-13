@@ -83,6 +83,7 @@ textarea.codein{width:100%;min-height:110px;padding:10px 12px;border:1px solid v
 .sw.on::after{left:22px}
 .seg{display:inline-flex;background:var(--segbg);padding:2px;border-radius:9px;gap:2px}
 .seg button{border:0;background:transparent;color:var(--text);padding:6px 12px;min-height:34px;border-radius:7px;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s}
+@media (pointer:coarse){.seg button{min-height:44px}}
 .seg button[aria-pressed="true"]{background:var(--segsel);box-shadow:0 1px 3px rgba(0,0,0,.14)}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:48px;margin-top:10px;border:0;border-radius:12px;background:var(--accent);color:#FFFFFF;font-size:16px;font-weight:600;cursor:pointer;text-decoration:none;transition:filter .15s,transform .08s,opacity .15s}
 .btn:not(:disabled):hover{filter:brightness(1.06)}
@@ -142,8 +143,9 @@ textarea.codein{width:100%;min-height:110px;padding:10px 12px;border:1px solid v
 }
 .docs-wrap{max-width:860px;margin:0 auto;padding:18px 16px 40px;display:flex;flex-direction:column;gap:16px}
 .meth{display:inline-block;min-width:54px;text-align:center;padding:3px 8px;border-radius:6px;font:700 12px/1.3 ui-monospace,"SF Mono",monospace;color:#fff}
-.meth.GET{background:#007AFF}
-.meth.POST{background:#34C759}
+.meth.GET{background:#0066CC}
+.meth.POST{background:#1E7A35}
+.meth.DELETE{background:#D70015}
 details.ep{background:var(--card);border-radius:12px;overflow:hidden}
 details.ep summary{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;list-style:none}
 details.ep .body{padding:0 16px 14px;border-top:1px solid var(--sep);display:flex;flex-direction:column;gap:8px}
@@ -153,25 +155,44 @@ details.ep .body{padding:0 16px 14px;border-top:1px solid var(--sep);display:fle
 <header class="topbar">
 <div class="topbrand"><strong style="font-size:16px">Wyze Bulb Cam OpenAPI 3.0.3</strong></div>
 <div class="btnrow">
-<a class="btn sm sec" href="/openapi.json" target="_blank">JSON</a>
+<a class="btn sm sec" href="/openapi.json" target="_blank" rel="noopener noreferrer">JSON</a>
 <a class="btn sm" href="/">Dashboard</a>
 </div>
 </header>
 <main class="docs-wrap">
 <div>
 <h1 class="large" id="api_title">API Reference</h1>
-<p class="subhead" id="api_desc">Zero-CDN Apple HIG interactive REST explorer. All POST endpoints enforce <code>X-CCTV-Request: 1</code>.</p>
+<p class="subhead" id="api_desc">Zero-CDN Apple HIG interactive REST explorer. All POST &amp; DELETE endpoints enforce <code>X-CCTV-Request: 1</code>.</p>
 </div>
 <div id="ep_list" style="display:flex;flex-direction:column;gap:10px">Loading OpenAPI schema…</div>
 </main>
 <script>
 (function(){
 "use strict";
-fetch("/openapi.json").then((r) => r.json()).then((spec) => {
+const BASE = (function(){
+const p = location.pathname || "/";
+const m = p.match(/^(\/proxy\/[^\/]+)/);
+return m ? m[1] : "";
+})();
+function appUrl(path){
+const s = String(path || "/");
+if(/^https?:\/\//i.test(s) || (BASE && s.startsWith(BASE + "/"))) return s;
+return BASE + (s.startsWith("/") ? s : ("/" + s));
+}
+if(BASE){
+document.querySelectorAll('a[href^="/"]').forEach((a) => {
+const h = a.getAttribute("href");
+if(h && !h.startsWith(BASE + "/")) a.setAttribute("href", appUrl(h));
+});
+}
+fetch(appUrl("/openapi.json"), { cache: "no-store" }).then((r) => {
+if(!r.ok) throw new Error("HTTP " + r.status);
+return r.json();
+}).then((spec) => {
 document.getElementById("api_title").textContent = spec.info.title + " (" + spec.info.version + ")";
 document.getElementById("api_desc").textContent = spec.info.description;
 const list = document.getElementById("ep_list");
-list.innerHTML = "";
+list.textContent = "";
 Object.entries(spec.paths || {}).forEach(([path, methods]) => {
 Object.entries(methods).forEach(([m, op]) => {
 const M = m.toUpperCase();
@@ -179,7 +200,7 @@ const det = document.createElement("details");
 det.className = "ep";
 const sum = document.createElement("summary");
 const mb = document.createElement("span");
-mb.className = "meth " + (M === "POST" ? "POST" : "GET");
+mb.className = "meth " + (M === "DELETE" ? "DELETE" : (M === "POST" ? "POST" : "GET"));
 mb.textContent = M;
 const pc = document.createElement("code");
 pc.style.fontSize = "13.5px";
@@ -195,12 +216,40 @@ const bdesc = document.createElement("p");
 bdesc.className = "desc";
 bdesc.textContent = op.description || op.summary || "";
 bodyDiv.appendChild(bdesc);
+let qIn = null;
+if(Array.isArray(op.parameters) && op.parameters.length){
+const qHint = document.createElement("p");
+qHint.className = "desc";
+qHint.textContent = "Query params: " + op.parameters.map((p) => p.name + (p.required ? "*" : "")).join(", ");
+bodyDiv.appendChild(qHint);
+qIn = document.createElement("input");
+qIn.className = "field left";
+qIn.setAttribute("aria-label", "Query parameters for " + M + " " + path);
+qIn.style.cssText = "border:1px solid var(--sep);border-radius:8px;padding:7px 10px;max-width:none";
+qIn.placeholder = op.parameters.map((p) => p.name + "=").join("&");
+bodyDiv.appendChild(qIn);
+}
 let ta = null;
+const rbContent = (op.requestBody && op.requestBody.content) || {};
+const isBinary = !!rbContent["application/octet-stream"] && !rbContent["application/x-www-form-urlencoded"];
 if(M === "POST"){
+const formProps = rbContent["application/x-www-form-urlencoded"] && rbContent["application/x-www-form-urlencoded"].schema && rbContent["application/x-www-form-urlencoded"].schema.properties;
+if(formProps){
+const pHint = document.createElement("p");
+pHint.className = "desc";
+pHint.textContent = "Form fields: " + Object.keys(formProps).join(", ");
+bodyDiv.appendChild(pHint);
+} else if(isBinary){
+const pHint = document.createElement("p");
+pHint.className = "desc";
+pHint.textContent = "Raw binary upload (Content-Type: application/octet-stream)";
+bodyDiv.appendChild(pHint);
+}
 ta = document.createElement("textarea");
 ta.className = "codein";
+ta.setAttribute("aria-label", "Request body for " + M + " " + path);
 ta.rows = 2;
-ta.placeholder = "key=value&key2=value2";
+ta.placeholder = isBinary ? "(Raw binary body — use dashboard upload or curl --data-binary)" : "key=value&key2=value2";
 bodyDiv.appendChild(ta);
 }
 const brow = document.createElement("div");
@@ -218,17 +267,32 @@ bodyDiv.appendChild(out);
 det.appendChild(sum);
 det.appendChild(bodyDiv);
 tryBtn.onclick = async () => {
-const opts = { method: M, headers: { "Accept": "application/json" } };
-if(M === "POST"){
-opts.headers["Content-Type"] = "application/x-www-form-urlencoded";
+const ac = new AbortController();
+const opts = { method: M, signal: ac.signal, headers: { "Accept": "application/json" } };
+if(M === "POST" || M === "DELETE"){
 opts.headers["X-CCTV-Request"] = "1";
 opts.headers["X-API-Key"] = "cctv-csrf-1";
+}
+if(M === "POST"){
+opts.headers["Content-Type"] = isBinary ? "application/octet-stream" : "application/x-www-form-urlencoded";
 opts.body = ta ? ta.value : "";
 }
-const r = await fetch(path, opts);
-const txt = await r.text();
+const qs = (qIn && qIn.value.trim()) ? ("?" + qIn.value.trim().replace(/^\?/, "")) : "";
 out.hidden = false;
-out.textContent = "HTTP " + r.status + "\n" + txt;
+out.textContent = "Requesting…";
+try {
+const r = await fetch(appUrl(path + qs), opts);
+const ct = (r.headers.get("content-type") || "").toLowerCase();
+if(ct.startsWith("video/") || ct.startsWith("multipart/") || ct.startsWith("image/") || ct.startsWith("application/octet-stream")){
+try { ac.abort(); } catch(_) {}
+out.textContent = "HTTP " + r.status + " (" + ct + ")\nBinary/streaming response headers verified (stream closed safely).";
+return;
+}
+const txt = await r.text();
+out.textContent = "HTTP " + r.status + "\n" + txt.slice(0, 16384);
+} catch(err) {
+out.textContent = "Request failed: " + (err && err.message ? err.message : String(err));
+}
 };
 list.appendChild(det);
 });

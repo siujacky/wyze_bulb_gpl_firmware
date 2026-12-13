@@ -28,17 +28,16 @@ All pins below are hardware-verified on bench hardware and encoded in `board/wyz
 | **Sensor Reset (`GC3003A`)** | `PA18` | `18` | Reset pulse handled by `sensor_gc3003a_t41.ko` |
 | **Status LED Blue (`led_b`)** | `PB6` | `38` | `gpio-leds` in DTB |
 | **Status LED Red (`led_r`)** | `PB7` | `39` | `gpio-leds` in DTB |
-| **Alt White LED / Aux PWM** | `PB15` | `47` | `white_light_en` / `alt_pwm_gpio` |
+| **E26 White Bulb Dimmer** | **`PB16`** | **`48`** | **Stock T41 Hardware `PWM7` (`FUNC2`, `1 kHz` / `1,000,000 ns`, 1–100% duty, no separate enable GPIO, ON at 100% on boot)** |
 | **IR-Cut Coil A (DAY)** | `PB17` | `49` | H-bridge `[49, 50]`, `100 ms` solenoid pulse (`IRCUT_PULSE_US=100000`) |
 | **IR-Cut Coil B (NIGHT)** | `PB18` | `50` | H-bridge `[49, 50]`, polarity verified for true-color daytime |
-| **microSD Card Detect / En** | `PB25` | `57` | `mmc_cd` / `mmc_en` on `msc0` (`0x13060000`) |
+| **microSD Power / Control** | `PB25` | `57` | `mmc_cd` / `mmc_en` on `msc0` (`0x13060000`); `PB27` (`59`) CD input, `PB29` (`61`) `mmc0_pwrseq` |
 | **Reset / Setup Button** | `PB30` | `62` | `gpio-keys` input (`input0`) |
 | **Speaker PA Enable** | `PB31` | `63` | `audio.ko spk_gpio=63 spk_level=1`; also used for siren & two-way talk |
 | **Wi-Fi Power / Reset** | `PC8` | `72` | `ATBM6062S` power/reset enable (`gpio 72 = 1`) |
-| **E26 Floodlight Enable** | `PC15` | `79` | High enables white floodlight driver |
-| **E26 Floodlight PWM** | `PC16` | `80` | Hardware **PWM Channel 1** (`1 kHz` / `1,000,000 ns` period, 1–100% duty) |
 | **IR 850 nm Night LEDs** | `PC17` | `81` | Driven by `daynightd` on night mode |
-| **Port C 1.8 V SDIO Domain** | `0x10010078` | `PAGPDCRS` | Bit 3 (`0x8`) **must** be set by `S08wyze-hw-io` before `msc1` SDIO probe |
+| **Port C 1.8 V SDIO Domain** | `0x10010104` | `PAGPDCRS` | Bit 3 (`0x8`) **must** be set by `S08wyze-hw-io` before `msc1` SDIO probe (T41 GPIO port stride is `0x1000`) |
+| **Sensor MCLK Drive (`PA15`)** | `0x10010138..a8` | `PAPDS*` | Stock `app_init.sh` sets `PA15` (`0x8000`) drive strength to 6.4 mA for GC3003A FPC clock integrity |
 
 ---
 
@@ -60,8 +59,8 @@ All pins below are hardware-verified on bench hardware and encoded in `board/wyz
 | `mtd0` | `boot` | `0x000000` | `320 KiB` | `327,680` | **PROTECTED** — Unsigned GPL U-Boot SPL + U-Boot (`ZB25VQ128` enabled) |
 | `mtd1` | `env` | `0x050000` | `64 KiB` | `65,536` | **PROTECTED** — U-Boot environment (`/etc/fw_env.config`: `/dev/mtd1 0x0 0x10000`) |
 | `mtd2` | `backup` | `0x060000` | `64 KiB` | `65,536` | **PROTECTED** — Factory/backup sector |
-| `mtd3` | `kernel` | `0x070000` | `1,600 KiB` | `1,638,400` | Linux `uImage` + embedded DTB (`1,490,471 B` used in `v1.0.0`, `144 KiB` free) |
-| `mtd4` | `rootfs` | `0x200000` | `6,784 KiB` | `6,946,816` | SquashFS rootfs (**`6,852,608 B` / `6,692 KiB` used in `v1.0.0`, `92 KiB` free — watch this ceiling!**) |
+| `mtd3` | `kernel` | `0x070000` | `1,600 KiB` | `1,638,400` | Linux `uImage` + embedded DTB (`1,491,251 B` used, `143.7 KiB` free) |
+| `mtd4` | `rootfs` | `0x200000` | `6,784 KiB` | `6,946,816` | SquashFS rootfs — **pinned `6,784 KiB` in Makefile** (`6,680,576 B` / `6,524 KiB` used, **`260 KiB` free** after disabling unused `mac80211.ko` & stripping legacy `/var/www/x/` CGIs) |
 | `mtd5` | `data` | `0x8a0000` | `7,552 KiB` | `7,733,248` | JFFS2 `/overlay` persistent user config (`~1.0 MiB` used / `6.4 MiB` free) |
 | `mtd6` | `all` | `0x000000` | `16,384 KiB` | `16,777,216` | Full NOR image (first-time flash / SPI backup only) |
 
@@ -85,7 +84,7 @@ flowchart TB
         NNA["soc-nna.ko (/dev/soc-nna, 8 MiB WB_WA nmem)"]
         WIFI["atbm6062s.ko (GPLv2, BLE-Comb, PS=off)"]
         USB["DWC2 Peripheral + ConfigFS (ttyGS0 + Mass Storage)"]
-        PWM["ingenic-pwm (PWM1) + audio.ko (GPIO 63)"]
+        PWM["ingenic-pwm (PWM7 PB16/GPIO48) + audio.ko (GPIO 63)"]
     end
 
     subgraph Media["Media & On-Device AI"]
@@ -101,7 +100,7 @@ flowchart TB
 
     subgraph Control["Web UI, API & Control Plane"]
         HTTPD["thingino-uhttpd (HTTP :80 + mbedTLS HTTPS :443)"]
-        API["/var/www/x/api.cgi (33 OpenAPI 3.0.3 routes, CSRF-guarded)"]
+        API["/var/www/x/api.cgi (40 OpenAPI 3.0.3 routes, Basic Auth + CSRF + Managed NVR Adopt + 405)"]
         UI["Apple HIG SPA (index.html, setup.html, docs.html, zero CDN)"]
         BULB["wyze-bulb-ctl / wyze-wifi-apply / usb-sdcard / wyze-app-flash"]
         FL["thingino-fusslink (UDCP v1, air-gapped default)"]
@@ -133,11 +132,15 @@ flowchart TB
 | `patches/prudynt-t/0015-fmp4-wallclock-video-pts.patch` | `prudynt-t` | Locks fMP4 video sample duration to wall-clock monotonic delta so browser MSE never hits 4–6 s PTS drift pauses. |
 | `patches/thingino-daynightd/patch_daynightd_t41.py` | `thingino-daynightd` | Parses T41 `/proc/jz/isp/isp-m0` (`EVLog2`, `AWBColorTemperature`) and enforces `IRCUT_PULSE_US=100000` (100 ms solenoid pulse). |
 | `patches/thingino-uhttpd/0010-proc-pass-x-cctv-request-to-cgi.patch` | `thingino-uhttpd` | Exports `HTTP_X_CCTV_REQUEST` and `HTTP_X_API_KEY` to CGI scripts for strict CSRF enforcement. |
+| `patches/thingino-onvif/0002-configurable-auth-passwordtext-and-disable.patch` | `thingino-onvif` | Adds `/etc/wyze-onvif-disabled` 404 gate, `/etc/onvif.json` `server.auth_required`/`username`/`password` overrides (with Prudynt fallback), WS-Security `PasswordText`, and HTTP Basic Auth fallback. |
+| `patches/thingino-onvif/0003-set-ntp-and-ntp-utc-clock-sync.patch` | `thingino-onvif` | Implements ONVIF `tds:SetNTP` (validated `timectl set-ntp --source user` + background `S49ntpd` restart) and applies `UTCDateTime` even when `DateTimeType=NTP` for air-gapped NVR adoption (e.g. Linksys E8350 NVR `10.10.20.1`). |
+| `patches/thingino-onvif/0004-managed-ip-lock-b64-bounds-and-auth-hardening.patch` | `thingino-onvif` | Enforces fail-closed `/etc/wyze-adopt.conf` `managed=1` NVR-IP-only `403 Forbidden` lock on `/onvif/*`, fixes `utils.c:b64_decode()` uninitialized `olen` & nonce overflow bounds, gates `events_service` `PRE_AUTH` on anonymous mode only, adds constant-time `ct_str_eq()` + masked password logs, and clamps `SetSystemDateAndTime` to `2020..2037` with leap-year validation. |
 | `patches/wifi-atbm6062s/0001-sdio-add-atbm6062s-sdio-device-ids.patch` | `wifi-atbm6062s` | Adds all 7 AltoBeam/Broadcom SDIO VID:PID entries (`0x007a`/`0x02d0`) seen across Wyze Bulb Cam hardware revisions. |
 | `patches/wifi-atbm6062s/0002-kbuild-cronus-24m-ble-sram-and-bounded-retry.patch` | `wifi-atbm6062s` | Enables Cronus 24 MHz DPLL, BLE SRAM download, and bounded 3× SDIO retry. |
 | `patches/wifi-atbm6062s/patch_atbm_powersave.py` | `wifi-atbm6062s` | Disables ATBM6062S 802.11 power-save (`CONFIG_ATBM_DEFAULT_PM_OFF`) to prevent periodic 4–6 s streaming stalls. |
 | `patches/ingenic-sdk/0004-sensor-t41-gc3003a-pa18-reset-and-valid-gpio-guard.patch` | `ingenic-sdk` | Sets `PA18` sensor reset and guards invalid `-1` GPIOs against kernel panics. |
 | `patches/linux-4.4.94-t41/0003-usb-phy-ingenic-inno-unmask-clocks-on-reinit.patch` | `linux` 4.4.94 | Unmasks T41 INNO USB PHY clocks on peripheral re-initialization so ConfigFS gadget enumerates reliably after BootROM DFU. |
+| `patches/linux-4.4.94-t41/0004-pwm-ingenic-t41-full-duty-pwmlvl.patch` | `linux` 4.4.94 | Fixes T41 `PWMLVL` (`0x30`) `init_level` + `finish_level` bits (`0x00800080` at 100% duty, `0x00000000` at `<100%`) so `PWM7` (`PB16`) reaches steady full brightness and dims smoothly 1–100%. |
 
 ---
 
@@ -148,25 +151,36 @@ flowchart TB
 - Clone `https://github.com/themactep/thingino-firmware` (`ciao` branch) into `~/wyze-bulbcam-thingino` (or set `THINGINO_WORKTREE=/path/to/thingino`).
 - For host E2E tests (`tests/test_apple_ui_api_e2e.py`): `libmbedtls-dev` (or set `MBEDTLS_DIR`).
 
-### Step 1: Edit & Regenerate Web UI + Run 33-Route E2E Suite (~12 s)
+### Step 1: Edit & Regenerate Web UI + Run 40-Route E2E Suite (~15 s)
 ```bash
 python3 ./web/build_apple_webui.py
 python3 ./tests/test_apple_ui_api_e2e.py
 ```
 - `build_apple_webui.py` regenerates `web/{index,setup,docs}.html` + `openapi.json`, validates all inline JS with `node --check`, checks zero CDN/Bootstrap tokens, and mirrors into `packages/thingino-apple-webui/files/www/`.
-- `test_apple_ui_api_e2e.py` natively compiles `wyze-bulb-ctl` and `thingino-fusslink`, runs all **33 OpenAPI routes**, CSRF/403/path-traversal/webhook/AI-live security checks, and validates the JS/HTML invariants.
+- `test_apple_ui_api_e2e.py` natively compiles `wyze-bulb-ctl` and `thingino-fusslink`, runs all **40 OpenAPI routes** (including Fuss NVR `/api/adopt/info`, `/api/adopt`, `/api/unadopt`, `/api/debug`, `/api/auth`, NVR `/api/snapshot` alias, and RTSP `both` mode), Basic Auth `401`/`200`/clear, `/api/rtsp`, `/api/onvif`, CSRF/403/405/409/path-traversal/control-char/truncated-SquashFS/SSH-gate/portal-blocklist/factory-reset/webhook/AI-live security checks, and validates the JS/HTML invariants.
 
 ### Step 2: Full Reproducible Firmware Build + 7-Gate Verifier (~4 min incremental)
 ```bash
 bash ./build_wyze_bulbcam_fw.sh
 ```
 Outputs verified images to `release/` and runs `tools/verify_wyze_bulbcam_fw.py`:
-- **Gate 1:** Valid `uImage`, `rootfs.squashfs <= 6,784 KiB`, 16 MiB NOR image, zero partition overlap.
+- **Gate 1:** Valid `uImage`, `rootfs.squashfs <= 6,784 KiB` (with `> 100 KiB` free headroom), pinned `6784k(rootfs)` in `u-boot-env.bin`, 16 MiB NOR image, zero partition overlap.
 - **Gate 2:** Valid MIPS32le ELFs (`wyze-bulb-ctl`, `thingino-fusslink`, `hostapd`, `mars-detect`).
 - **Gate 3 & 4:** Zero proprietary Wyze binaries, zero Secure Boot bypasses, zero vendor cloud domains or hardcoded external DNS.
-- **Gate 5 & 6:** Air-gapped `fusslink.enabled=false`, verified GPIO/PWM map, zero CDN/Bootstrap inside packed SquashFS, valid OpenAPI 3.0.3.
-- **Gate 6b:** Inspects packed `uImage` DTB + all `43` `.ko` kernel modules inside packed SquashFS (`0` unresolved symbols).
-- **Gate 7:** Runs cross-compiled MIPS32le binaries under QEMU + zero-PII check.
+- **Gate 5 & 6:** Air-gapped `fusslink.enabled=false`, verified GPIO/PWM map (`mmc_cd`, `led_w`, etc.), zero CDN/Bootstrap inside packed SquashFS, valid OpenAPI 3.0.3.
+- **Gate 6b:** Inspects packed `uImage` DTB + all `42` `.ko` kernel modules inside packed SquashFS (`0` unresolved symbols; unused `mac80211.ko` disabled), verifies stripped `/var/www/x/` (ONLY `api.cgi` & `legacy-url-recovery.cgi`), `pwm-ctrl` `t41)` pinmux, `S60uhttpd -c /dev/null`, `S30dropbear -F`, `wyze-app-flash` staged uClibc `/lib` bind-mount (no blind `flash_eraseall`), `thingino-button.conf` using `/usr/sbin/cctv-factory-reset` (no `firstboot`), `usb-sdcard` bootloader-safe flashing (no `sysupgrade -x`), and `wyze-ai-ctl` `START` clip trigger.
+- **Gate 7:** Runs cross-compiled MIPS32le binaries under QEMU (`busybox awk` `json_esc()`, `wyze-bulb-ctl`, `thingino-fusslink` including nested-scope `"msg"` injection resistance, `mars-detect` malformed `.mars` + negative-dimension PPM safety, and patched `/var/www/onvif/onvif.cgi` including Linksys E8350 NVR WS-Security `PasswordDigest` adoption flow + 512-byte Basic Auth OOB guard + 127-char `SetNTP` guard) + zero-PII check.
+
+### Latest Verified Release Artifacts (`release/SHA256SUMS`)
+| Artifact | Size | SHA-256 |
+|---|---|---|
+| `thingino-wyze_bulbcam_t41nq_gc3003a_atbm6062s-bootfix.bin` | `16,777,216 B` (`16 MiB`) | `e6624b255961c0969634ffd2012445facc0bee31f69676b6266f88c75d1ab213` |
+| `thingino-wyze_bulbcam_t41nq_gc3003a_atbm6062s.bin` | `16,777,216 B` (`16 MiB`) | `65dbe1edc28cf7fb1b6931a4395487e30473f088a7ffeff239148f6027024b5b` |
+| `rootfs.squashfs` | `6,680,576 B` (`6,524 KiB`) | `0eaf7cdff245c141d5d5d416f717234dbd2d50369443eab25115816d0e7fe7e4` |
+| `uImage` | `1,491,251 B` (`1,456.3 KiB`) | `06baf823a09a790d36f42922f4094c4f9a2c4277e00bac1050d1b820b0694315` |
+| `u-boot-with-spl-lzma.bin` | `268,793 B` (`262.5 KiB`) | `0a0900cc19b54ed21479b2bf593a181e1e137f700fc316fa96cdac488cda0599` |
+| `u-boot-env.bin` | `65,536 B` (`64 KiB`) | `dbb2d78a344851d1d5b4a792d9db9c539e164d5308388acaf603178592253cf5` |
+| `tinydet.mars` | `814,384 B` (`795.3 KiB`) | `731f4e089f61497b13cb437d5c18b9d898608b297739a734deff5f7639d48046` |
 
 ### Step 3: Safe Flashing & Hardware Recovery
 1. **Routine App/UI/AI Update (Bootloader Untouched — Recommended):**
@@ -178,7 +192,7 @@ Outputs verified images to `release/` and runs `tools/verify_wyze_bulbcam_fw.py`
    - **Over Web UI:** `System → Firmware Update` → upload `rootfs.squashfs` (or full `.bin`, from which `wyze-app-flash` strips `mtd0`/`mtd1`/`mtd2` automatically!) → type `FLASH`.
    - **Over microSD / 20 MiB USB RAM Drive:** `usb-sdcard flash auto`.
 2. **First-Time Full-Flash or Unbrick Recovery:**
-   - **USB BootROM DFU (`thingino-dfu` / Ingenic cloner)** via USB D+/D- test pads, or **external SPI programmer (XGecu T48)** flashing `thingino-wyze_bulbcam_t41nq_gc3003a_atbm6062s.bin` directly onto `ZB25VQ128`.
+   - **USB BootROM DFU (`thingino-dfu` / Ingenic cloner)** via USB D+/D- test pads, **microSD `autoupdate-full.bin`**, or **external SPI programmer (XGecu T48)**: always flash **`thingino-wyze_bulbcam_t41nq_gc3003a_atbm6062s-bootfix.bin`** (auto-generated by `build_wyze_bulbcam_fw.sh` via `release/fuss-bootfix-tool/fix-boot-region.py`, combining the bench-proven `build5` `mtd0` bootloader with `vcc_mmc` PB29 + `ZB25VQ128` and our CRC-valid `6784k(rootfs)` `mtd1` env — zero manual UART `setenv`/`saveenv` required).
    - Keep a verified `rootfs.squashfs` rollback backup before testing experimental kernel/ISP changes.
 
 ### Step 4: Cutting a New GitHub Release
@@ -234,4 +248,9 @@ usb-sdcard status
 3. **High-Resolution / H.265 Soak Qualification:**
    - `/api/stream/config` already supports switching `stream0` to `2304×1296` (3MP) and `H265` (HEVC) with automatic `stream1.buffers=1` `rmem` budgeting; run long-duration thermal + `rmem` soak tests before changing the default from `1080p H.264`.
 4. **Flash Headroom Watch (`mtd4`):**
-   - `rootfs.squashfs` currently sits at `6,692 / 6,784 KiB` (`92 KiB` free). Before adding large new binaries or models, audit `/usr/bin` / `/usr/lib` or place optional models in `/mnt/mmcblk0p1/models/tinydet.mars` (`wyze-ai-ctl` already checks SD card fallback paths!).
+   - `rootfs.squashfs` now sits at `6,524 / 6,784 KiB` (**`260 KiB` free**, pinned `ROOTFS_PARTITION_SIZE=6946816` in Thingino `Makefile` after disabling unused `CONFIG_MAC80211` and stripping 81 unused legacy Thingino CGIs). Before adding large new binaries or models, audit `/usr/bin` / `/usr/lib` or place optional models in `/mnt/mmcblk0p1/models/tinydet.mars` (`wyze-ai-ctl` already checks SD card fallback paths!).
+5. **ONVIF, Watermark OSD, Status LED, Buttons & Fuss NVR Managed Adoption (Live-Verified):**
+   - **Open-LAN -> Locked Lifecycle**: Fresh/unconfigured boots run Web UI, RTSP (`/ch0`, `/ch1`), and ONVIF open on local LAN (zero `"thingino"` default credentials); setting an Admin Password locks Web UI + RTSP (RFC 2617 MD5 Digest + Basic) + ONVIF (WS-Security + HTTP Basic `WWW-Authenticate: Basic realm="ONVIF"`), and clearing restores open LAN.
+   - **1-Click Fuss NVR Managed Adoption**: Exposes `/api/adopt/info` (`platform: "wyze-bulbcam-t41nq"`, `capabilities: { ptz: false, floodlight: true, onvif: true, ... }`), `/api/adopt`, `/api/unadopt`, and `/api/debug`. On adoption, `/tmp/adopted-splash.html` is bind-mounted over `/var/www/index.html` (**0 bytes written to JFFS2 `/overlay`**, zero OTA shadowing, re-applied at boot by `S08wyze-hw-io`), SSH stays disabled, RTSP/ONVIF rotate to a 24-char NVR password, and both `api.cgi` + `onvif.cgi` fail closed (`403 Forbidden`) for any non-NVR IP.
+   - **Bootloader-Safe Physical Reset & Flashing**: Button 1 (`PB30`/GPIO 62 -> `KEY_ENTER`) toggles the E26 bulb on short press, resets Wi-Fi at 5 s hold (`/usr/sbin/wlan reset && reboot`), and runs `/usr/sbin/cctv-factory-reset` at 20 s hold (NEVER `firstboot -f`, protecting `mtd1`/`mtd2`); `usb-sdcard` and `wyze-app-flash` strictly block `mtd0`–`mtd2` writes.
+   - **Hardware Watermark (OSD) & Front LED**: `BR2_PACKAGE_PRUDYNT_T_OSD_FONT_8X8=y` enables full mixed-case ASCII hardware burn-in (`osd_enabled` + `osd_label` in `/api/config`, pushed live via `prudyntctl json`); `S08wyze-hw-io` boosts Port B drive strength (`PBPDS0`/`PBPDS1` `0xc0`) on `PB6`/`PB7` and `wyze-bulb-ctl led <auto|on|off|blue|red|purple>` writes `255` (`max_brightness`). `/usr/sbin/wyze-gpio-probe` is included to probe any additional front button live.

@@ -47,6 +47,7 @@
  * @license GPLv3
  */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -257,8 +258,9 @@ const char* mars_get_error_string(mars_error_t err) {
 }
 
 /* Calculate tensor size in bytes */
-/* Calculate tensor size based on format */
+/* Calculate tensor size based on format (returns 0 on invalid ndims/dims or overflow) */
 static size_t tensor_byte_size(const mars_tensor_t *t) {
+    if (!t || t->ndims == 0 || t->ndims > MARS_MAX_DIMS) return 0;
     size_t elem_size;
     switch (t->dtype) {
         case MARS_DTYPE_FLOAT32: elem_size = 4; break;
@@ -267,40 +269,59 @@ static size_t tensor_byte_size(const mars_tensor_t *t) {
         case MARS_DTYPE_INT8:    elem_size = 1; break;
         case MARS_DTYPE_UINT8:   elem_size = 1; break;
         case MARS_DTYPE_UINT4:   elem_size = 1; break;  /* 2 elements per byte */
-        default: elem_size = 1;
+        default: return 0;
+    }
+
+    for (uint32_t i = 0; i < t->ndims; i++) {
+        if (t->shape[i] <= 0) return 0;
     }
 
     /* Handle NNA native formats */
     if (t->format == MARS_FORMAT_NDHWC32 && t->ndims >= 4) {
-        /* NDHWC32: [N, D_C32, H, W, 32] where D_C32 = ceil(C/32) */
-        int n = t->shape[0];
-        int c = t->shape[1];  /* original channels */
-        int h = t->shape[2];
-        int w = t->shape[3];
-        int d_c32 = (c + 31) / 32;
-        return n * d_c32 * h * w * 32 * elem_size;
+        size_t n = (size_t)t->shape[0];
+        size_t c = (size_t)t->shape[1];
+        size_t h = (size_t)t->shape[2];
+        size_t w = (size_t)t->shape[3];
+        size_t d_c32 = (c + 31U) / 32U;
+        if (d_c32 == 0 || n > SIZE_MAX / d_c32) return 0;
+        size_t acc = n * d_c32;
+        if (acc > SIZE_MAX / h) return 0;
+        acc *= h;
+        if (acc > SIZE_MAX / w) return 0;
+        acc *= w;
+        if (acc > SIZE_MAX / (32U * elem_size)) return 0;
+        return acc * 32U * elem_size;
     }
 
     if (t->format == MARS_FORMAT_NMHWSOIB2 && t->ndims >= 4) {
-        /* NMHWSOIB2: packed 1024-byte blocks */
-        int out_ch = t->shape[0];
-        int in_ch = t->shape[1];
-        int kh = t->ndims > 2 ? t->shape[2] : 1;
-        int kw = t->ndims > 3 ? t->shape[3] : 1;
-        int n_ofp = (out_ch + 31) / 32;
-        int m_ifp = (in_ch + 31) / 32;
-        return n_ofp * m_ifp * kh * kw * 1024;  /* 32*32 = 1024 */
+        size_t out_ch = (size_t)t->shape[0];
+        size_t in_ch  = (size_t)t->shape[1];
+        size_t kh = (size_t)t->shape[2];
+        size_t kw = (size_t)t->shape[3];
+        size_t n_ofp = (out_ch + 31U) / 32U;
+        size_t m_ifp = (in_ch + 31U) / 32U;
+        if (n_ofp > SIZE_MAX / m_ifp) return 0;
+        size_t acc = n_ofp * m_ifp;
+        if (acc > SIZE_MAX / kh) return 0;
+        acc *= kh;
+        if (acc > SIZE_MAX / kw) return 0;
+        acc *= kw;
+        if (acc > SIZE_MAX / 1024U) return 0;
+        return acc * 1024U;
     }
 
     /* Standard formats */
     size_t numel = 1;
     for (uint32_t i = 0; i < t->ndims; i++) {
-        numel *= t->shape[i];
+        size_t d = (size_t)t->shape[i];
+        if (numel > SIZE_MAX / d) return 0;
+        numel *= d;
     }
 
     if (t->dtype == MARS_DTYPE_UINT4) {
-        return (numel + 1) / 2;  /* 4-bit packed */
+        return (numel + 1U) / 2U;  /* 4-bit packed */
     }
+    if (numel > SIZE_MAX / elem_size) return 0;
     return numel * elem_size;
 }
 
@@ -339,6 +360,34 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
         return MARS_ERR_VERSION_MISMATCH;
     }
 
+    /* Validate header counts and buffer bounds before allocating or reading descriptors */
+    if (header.num_tensors == 0 || header.num_tensors > MARS_MAX_TENSORS ||
+        header.num_layers == 0 || header.num_layers > MARS_MAX_LAYERS ||
+        header.num_inputs > 4 || header.num_outputs > 4) {
+        fprintf(stderr, "Mars: Invalid header counts (tensors=%u layers=%u in=%u out=%u)\n",
+                header.num_tensors, header.num_layers, header.num_inputs, header.num_outputs);
+        return MARS_ERR_INVALID_FILE;
+    }
+    uint64_t meta_bytes = (uint64_t)sizeof(mars_header_t) +
+                          (uint64_t)header.num_tensors * (uint64_t)sizeof(mars_tensor_t) +
+                          (uint64_t)header.num_layers * (uint64_t)sizeof(mars_layer_t);
+    if (meta_bytes > (uint64_t)size) {
+        fprintf(stderr, "Mars: Truncated model file (need %llu metadata bytes, have %zu)\n",
+                (unsigned long long)meta_bytes, size);
+        return MARS_ERR_INVALID_FILE;
+    }
+    if (header.weights_size > 0) {
+        if (header.weights_offset < meta_bytes ||
+            header.weights_offset > (uint64_t)size ||
+            header.weights_size > (uint64_t)size - header.weights_offset ||
+            header.weights_size > (uint64_t)SIZE_MAX) {
+            fprintf(stderr, "Mars: Invalid weights bounds (off=%llu sz=%llu file=%zu)\n",
+                    (unsigned long long)header.weights_offset,
+                    (unsigned long long)header.weights_size, size);
+            return MARS_ERR_INVALID_FILE;
+        }
+    }
+
     /* Allocate model context */
     if (!mars_is_quiet()) fprintf(stderr, "Mars: Allocating model context...\n"); fflush(stderr);
     mars_model_t *model = (mars_model_t *)calloc(1, sizeof(mars_model_t));
@@ -364,6 +413,14 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
     for (uint32_t i = 0; i < header.num_tensors; i++) {
         memcpy(&model->tensors[i].desc, ptr, sizeof(mars_tensor_t));
         ptr += sizeof(mars_tensor_t);
+        model->tensors[i].desc.name[sizeof(model->tensors[i].desc.name) - 1] = '\0';
+        if (model->tensors[i].desc.ndims == 0 || model->tensors[i].desc.ndims > MARS_MAX_DIMS ||
+            tensor_byte_size(&model->tensors[i].desc) == 0) {
+            fprintf(stderr, "Mars: Invalid tensor %u metadata (ndims=%u dtype=%d)\n",
+                    i, model->tensors[i].desc.ndims, model->tensors[i].desc.dtype);
+            mars_free(model);
+            return MARS_ERR_INVALID_TENSOR;
+        }
         /* Initialize liveness: -1 means not yet determined */
         model->tensors[i].produced_at = -1;
         model->tensors[i].last_used_at = -1;
@@ -384,15 +441,20 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
     model->layers = (mars_runtime_layer_t *)calloc(header.num_layers,
                                                      sizeof(mars_runtime_layer_t));
     if (!model->layers) {
-        free(model->tensors);
-        free(model);
+        mars_free(model);
         return MARS_ERR_ALLOC_FAILED;
     }
 
-    /* Read layer descriptors */
+    /* Read and validate layer descriptors */
     for (uint32_t i = 0; i < header.num_layers; i++) {
         memcpy(&model->layers[i].desc, ptr, sizeof(mars_layer_t));
         ptr += sizeof(mars_layer_t);
+        if (model->layers[i].desc.num_inputs > 4 || model->layers[i].desc.num_outputs > 4) {
+            fprintf(stderr, "Mars: Invalid layer %u I/O counts (in=%u out=%u)\n",
+                    i, model->layers[i].desc.num_inputs, model->layers[i].desc.num_outputs);
+            mars_free(model);
+            return MARS_ERR_INVALID_LAYER;
+        }
     }
     if (!mars_is_quiet()) fprintf(stderr, "Mars: Layers loaded\n"); fflush(stderr);
 
@@ -442,15 +504,13 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
     fflush(stderr);
 
     if (header.weights_size > 0) {
-        const uint8_t *weights_src = (const uint8_t *)data + header.weights_offset;
-        model->weights_size = header.weights_size;
+        const uint8_t *weights_src = (const uint8_t *)data + (size_t)header.weights_offset;
+        model->weights_size = (size_t)header.weights_size;
 
-        if (model->weights_size > model->ddr_size) {
-            fprintf(stderr, "Mars: Weights too large (%zu > %zu)\n",
-                    model->weights_size, model->ddr_size);
-            free(model->layers);
-            free(model->tensors);
-            free(model);
+        if (!model->ddr_base || model->weights_size > model->ddr_size) {
+            fprintf(stderr, "Mars: Weights invalid or too large (ddr=%p %zu > %zu)\n",
+                    model->ddr_base, model->weights_size, model->ddr_size);
+            mars_free(model);
             return MARS_ERR_ALLOC_FAILED;
         }
 
@@ -512,9 +572,7 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
         rt->vaddr = nna_malloc_phys(sz, &paddr);
         if (rt->vaddr == NULL) {
             fprintf(stderr, "Mars: Failed to allocate input tensor %u (%zu bytes)\n", tid, sz);
-            free(model->layers);
-            free(model->tensors);
-            free(model);
+            mars_free(model);
             return MARS_ERR_ALLOC_FAILED;
         }
         rt->paddr = paddr;
@@ -537,10 +595,7 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
         rt->vaddr = aligned_alloc(64, sz);
         if (rt->vaddr == NULL) {
             fprintf(stderr, "Mars: Failed to allocate output tensor %u (%zu bytes)\n", tid, sz);
-            /* TODO: cleanup already allocated tensors */
-            free(model->layers);
-            free(model->tensors);
-            free(model);
+            mars_free(model);
             return MARS_ERR_ALLOC_FAILED;
         }
         rt->paddr = NULL;  /* No physical address needed for CPU-only access */
@@ -562,10 +617,7 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
         model->work_buffers[b] = nna_malloc_phys(buffer_size, &paddr);
         if (model->work_buffers[b] == NULL) {
             fprintf(stderr, "Mars: Failed to allocate working buffer %u (%zu bytes)\n", b, buffer_size);
-            /* TODO: cleanup already allocated */
-            free(model->layers);
-            free(model->tensors);
-            free(model);
+            mars_free(model);
             return MARS_ERR_ALLOC_FAILED;
         }
         model->work_buffers_paddr[b] = paddr;
@@ -590,10 +642,7 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
             rt->vaddr = nna_malloc_phys(sz, &paddr);
             if (rt->vaddr == NULL) {
                 fprintf(stderr, "Mars: Failed to allocate skip tensor %u (%zu bytes)\n", i, sz);
-                /* TODO: cleanup already allocated tensors */
-                free(model->layers);
-                free(model->tensors);
-                free(model);
+                mars_free(model);
                 return MARS_ERR_ALLOC_FAILED;
             }
             rt->paddr = paddr;
@@ -609,10 +658,21 @@ mars_error_t mars_load_memory(const void *data, size_t size, mars_model_t **out_
         mars_runtime_tensor_t *rt = &model->tensors[i];
         if (rt->vaddr != NULL) continue;  /* Already allocated */
         if (rt->desc.data_size > 0) {
+            if (!model->ddr_base ||
+                rt->desc.data_offset > (uint64_t)model->weights_size ||
+                rt->desc.data_size > (uint64_t)model->weights_size - rt->desc.data_offset ||
+                rt->desc.data_offset > (uint64_t)model->ddr_size ||
+                rt->desc.data_size > (uint64_t)model->ddr_size - rt->desc.data_offset) {
+                fprintf(stderr, "Mars: Weight tensor %u out of bounds (off=%llu sz=%llu weights=%zu)\n",
+                        i, (unsigned long long)rt->desc.data_offset,
+                        (unsigned long long)rt->desc.data_size, model->weights_size);
+                mars_free(model);
+                return MARS_ERR_INVALID_TENSOR;
+            }
             /* Weight tensor - assign from weights section */
-            rt->vaddr = (uint8_t *)model->ddr_base + rt->desc.data_offset;
-            rt->paddr = (uint8_t *)model->ddr_paddr + rt->desc.data_offset;
-            rt->alloc_size = rt->desc.data_size;
+            rt->vaddr = (uint8_t *)model->ddr_base + (size_t)rt->desc.data_offset;
+            rt->paddr = (uint8_t *)model->ddr_paddr + (size_t)rt->desc.data_offset;
+            rt->alloc_size = (size_t)rt->desc.data_size;
             rt->buffer_idx = -1;  /* Dedicated (weight) buffer */
         }
         /* Short-lived intermediate tensors will be assigned dynamically during execution */
@@ -647,12 +707,18 @@ mars_error_t mars_load_file(const char *path, mars_model_t **model) {
     }
     if (!mars_is_quiet()) fprintf(stderr, "Mars: File opened, getting size...\n"); fflush(stderr);
 
-    fseek(fp, 0, SEEK_END);
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return MARS_ERR_INVALID_FILE;
+    }
     long size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
+    if (size <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return MARS_ERR_INVALID_FILE;
+    }
     if (!mars_is_quiet()) fprintf(stderr, "Mars: File size = %ld bytes\n", size); fflush(stderr);
 
-    void *data = malloc(size);
+    void *data = malloc((size_t)size);
     if (!data) {
         fclose(fp);
         return MARS_ERR_ALLOC_FAILED;
@@ -911,6 +977,17 @@ mars_error_t mars_run(mars_model_t *model) {
         mars_error_t err = execute_layer(model, &model->layers[i]);
         if (err != MARS_OK) {
             fprintf(stderr, "\nMars: Layer %u execution failed (type=%u)\n", i, model->layers[i].desc.type);
+            /* Free any dynamically allocated (-3) tensors so daemon mode never leaks nmem on error */
+            for (uint32_t t = 0; t < model->header.num_tensors; t++) {
+                mars_runtime_tensor_t *rt = &model->tensors[t];
+                if (rt->buffer_idx == -3 && rt->vaddr) {
+                    nna_free(rt->vaddr);
+                    rt->vaddr = NULL;
+                    rt->paddr = NULL;
+                    rt->alloc_size = 0;
+                    rt->buffer_idx = -1;
+                }
+            }
             return err;
         }
         model->layers[i].is_executed = true;
@@ -938,6 +1015,7 @@ static void conv2d_int8_sw(
     float in_scale, float w_scale, float out_scale)
 {
     /* Quantization: out = clamp((sum * in_scale * w_scale) / out_scale) */
+    if (out_scale <= 0.0f) return;
     float combined_scale = (in_scale * w_scale) / out_scale;
 
     for (int oc = 0; oc < out_c; oc++) {
@@ -1195,8 +1273,9 @@ static mars_error_t execute_conv2d(mars_model_t *model, mars_runtime_layer_t *la
             fprintf(stderr, "\n");
         }
     } else if (is_float) {
-        /* Float32 NCHW convolution */
-        float *scratch = (float *)((char *)model->ddr_base + model->ddr_size - 256);
+        /* Float32 NCHW convolution - use dedicated stack scratch instead of aliasing ddr_base tail */
+        float scratch[64];
+        memset(scratch, 0, sizeof(scratch));
         conv2d_float32_mxu(
             (float *)input->vaddr, in_h, in_w, in_c,
             (float *)weight->vaddr, out_c, params->kernel_h, params->kernel_w,
@@ -1316,15 +1395,30 @@ static mars_error_t execute_conv2d(mars_model_t *model, mars_runtime_layer_t *la
      * LeakyReLU (negative values are scaled by 0.1 before clipping to [-128,127]).
      * For NCHW path that doesn't support fused activation, apply it here: */
     if (!is_nhwc) {
-        if (params->activation == MARS_ACT_RELU) {
+        int total = out_h * out_w * out_c;
+        if (is_float) {
+            float *out = (float *)output->vaddr;
+            if (params->activation == MARS_ACT_RELU) {
+                for (int i = 0; i < total; i++) {
+                    if (out[i] < 0.0f) out[i] = 0.0f;
+                }
+            } else if (params->activation == MARS_ACT_RELU6) {
+                for (int i = 0; i < total; i++) {
+                    if (out[i] < 0.0f) out[i] = 0.0f;
+                    else if (out[i] > 6.0f) out[i] = 6.0f;
+                }
+            } else if (params->activation == MARS_ACT_LEAKY_RELU) {
+                for (int i = 0; i < total; i++) {
+                    if (out[i] < 0.0f) out[i] *= 0.1f;
+                }
+            }
+        } else if (params->activation == MARS_ACT_RELU) {
             int8_t *out = (int8_t *)output->vaddr;
-            int total = out_h * out_w * out_c;
             for (int i = 0; i < total; i++) {
                 if (out[i] < 0) out[i] = 0;
             }
         } else if (params->activation == MARS_ACT_LEAKY_RELU) {
             int8_t *out = (int8_t *)output->vaddr;
-            int total = out_h * out_w * out_c;
             for (int i = 0; i < total; i++) {
                 if (out[i] < 0) {
                     /* Apply 0.1x scaling to negative values */
@@ -1589,6 +1683,30 @@ static mars_error_t execute_maxpool(mars_model_t *model, mars_runtime_layer_t *l
     int sh = params->stride_h;
     int sw = params->stride_w;
 
+    if (input->desc.dtype == MARS_DTYPE_FLOAT32) {
+        const float *in = (const float *)input->vaddr;
+        float *out = (float *)output->vaddr;
+        for (int c = 0; c < channels; c++) {
+            for (int oh = 0; oh < out_h; oh++) {
+                for (int ow = 0; ow < out_w; ow++) {
+                    float max_val = -3.402823466e+38f;
+                    for (int khi = 0; khi < kh; khi++) {
+                        for (int kwi = 0; kwi < kw; kwi++) {
+                            int ih = oh * sh + khi;
+                            int iw = ow * sw + kwi;
+                            if (ih < in_h && iw < in_w) {
+                                int in_idx = ih * in_w * channels + iw * channels + c;
+                                if (in[in_idx] > max_val) max_val = in[in_idx];
+                            }
+                        }
+                    }
+                    out[oh * out_w * channels + ow * channels + c] = max_val;
+                }
+            }
+        }
+        return MARS_OK;
+    }
+
     int8_t *in = (int8_t *)input->vaddr;
     int8_t *out = (int8_t *)output->vaddr;
 
@@ -1630,8 +1748,13 @@ static mars_error_t execute_concat(mars_model_t *model, mars_runtime_layer_t *la
         return MARS_ERR_INVALID_TENSOR;
     }
 
+    int is_float = (output->desc.dtype == MARS_DTYPE_FLOAT32);
+    size_t elem_sz = is_float ? sizeof(float) : sizeof(int8_t);
     int8_t *out = (int8_t *)output->vaddr;
     uint32_t axis = params->axis;
+    if (axis >= 4) {
+        return MARS_ERR_INVALID_LAYER;
+    }
 
     /* Debug: count concats to identify FPN layers */
     static int concat_count = 0;
@@ -1713,7 +1836,11 @@ static mars_error_t execute_concat(mars_model_t *model, mars_runtime_layer_t *la
                 int64_t in_offset = outer * (in_axis_size * in_axis_stride) + a * in_axis_stride;
                 int64_t out_offset = outer * (out_shape[axis] * axis_stride) + (axis_offset + a) * axis_stride;
 
-                if (needs_rescale) {
+                if (is_float) {
+                    memcpy(out + (size_t)out_offset * elem_sz,
+                           in + (size_t)in_offset * elem_sz,
+                           (size_t)axis_stride * elem_sz);
+                } else if (needs_rescale) {
                     /* Rescale each element from input scale to output scale */
                     for (int64_t j = 0; j < axis_stride; j++) {
                         float val = in[in_offset + j] * scale_ratio;
@@ -1724,7 +1851,7 @@ static mars_error_t execute_concat(mars_model_t *model, mars_runtime_layer_t *la
                     }
                 } else {
                     /* Direct copy - scales match */
-                    memcpy(out + out_offset, in + in_offset, axis_stride);
+                    memcpy(out + out_offset, in + in_offset, (size_t)axis_stride);
                 }
             }
         }
@@ -1755,29 +1882,8 @@ static mars_error_t execute_reshape(mars_model_t *model, mars_runtime_layer_t *l
 
     /* Calculate output size - use this as the copy size since input may have
      * truncated shape (5D stored as 4D loses a dimension) */
-    size_t output_size = 1;
-    for (int i = 0; i < 4; i++) {
-        if (output->desc.shape[i] > 0) {
-            output_size *= output->desc.shape[i];
-        }
-    }
-
-    /* Use output size as copy size - the input buffer should have this much data
-     * even if its stored shape is truncated */
-    size_t copy_size = output_size;
-
-    printf("  [DEBUG Reshape] in_id=%u vaddr=%p -> out_id=%u vaddr=%p copy_size=%zu\n",
-           desc->input_tensor_ids[0], input->vaddr,
-           desc->output_tensor_ids[0], output->vaddr, copy_size);
-    printf("    Input shape: [%d,%d,%d,%d], Output shape: [%d,%d,%d,%d]\n",
-           input->desc.shape[0], input->desc.shape[1], input->desc.shape[2], input->desc.shape[3],
-           output->desc.shape[0], output->desc.shape[1], output->desc.shape[2], output->desc.shape[3]);
-    int8_t *in8 = (int8_t*)input->vaddr;
-    printf("    Input first 16: ");
-    for (int i = 0; i < 16; i++) printf("%d ", in8[i]);
-    printf("\n");
-
-    /* Simple memcpy - reshape is just reinterpretation */
+    size_t copy_size = tensor_byte_size(&output->desc);
+    if (copy_size == 0) return MARS_ERR_INVALID_TENSOR;
     memcpy(output->vaddr, input->vaddr, copy_size);
 
     return MARS_OK;
@@ -1832,35 +1938,30 @@ static mars_error_t execute_transpose(mars_model_t *model, mars_runtime_layer_t 
             in_size *= input->desc.shape[i];
     }
 
-    int8_t *src = (int8_t *)input->vaddr;
-    int8_t *dst = (int8_t *)output->vaddr;
+    size_t elem_sz = (input->desc.dtype == MARS_DTYPE_FLOAT32) ? sizeof(float) : sizeof(int8_t);
+    uint8_t *src = (uint8_t *)input->vaddr;
+    uint8_t *dst = (uint8_t *)output->vaddr;
 
-    /* For 5D transpose perm=[0,1,3,4,2] on [1, 3, 85, H, W]:
-     * This transposes the last 3 dims: [85, H, W] -> [H, W, 85]
-     * In our NHWC layout with reshape aliasing, the tensor is [H, W, 255]
-     * where 255 = 3 * 85 (3 anchors, 85 values per anchor)
-     *
-     * After transpose+reshape, we need [H*W*3, 85] = [num_boxes, 85]
-     *
-     * The data in NHWC is already [H, W, C] where C = 255 = 3*85
-     * We need to reinterpret as [H, W, 3, 85] then reshape to [H*W*3, 85]
-     * This is just a reshape - no actual data movement needed!
-     */
+    if (ndims == 0) return MARS_ERR_INVALID_LAYER;
+    for (uint32_t i = 0; i < ndims; i++) {
+        if (params->perm[i] >= ndims) return MARS_ERR_INVALID_LAYER;
+    }
 
     /* Check if this is just a no-op reshape situation */
     /* For YOLOv5 heads, the transpose just reinterprets the anchor/class ordering */
+    size_t copy_bytes = in_size * elem_sz;
+    if (copy_bytes > input->alloc_size || copy_bytes > output->alloc_size) {
+        return MARS_ERR_INVALID_TENSOR;
+    }
     if (ndims == 5 && params->perm[0] == 0 && params->perm[1] == 1 &&
         params->perm[2] == 3 && params->perm[3] == 4 && params->perm[4] == 2) {
-        /* YOLOv5 specific: [1, 3, 85, H, W] -> [1, 3, H, W, 85]
-         * In NHWC this is stored as [1, H, W, 255] -> [1, H, W, 255]
-         * Just copy the data - the layout is already correct for row-major access
-         */
-        memcpy(dst, src, in_size * sizeof(int8_t));
+        memcpy(dst, src, copy_bytes);
         return MARS_OK;
     }
 
     /* General transpose - compute strides and permute */
     for (int i = (int)ndims - 1; i >= 0; i--) {
+        if (in_shape[i] <= 0) return MARS_ERR_INVALID_LAYER;
         in_stride[i] = total;
         total *= in_shape[i];
     }
@@ -1875,24 +1976,23 @@ static mars_error_t execute_transpose(mars_model_t *model, mars_runtime_layer_t 
         out_stride[i] = total;
         total *= out_shape[i];
     }
+    if (total <= 0 || (size_t)total * elem_sz > input->alloc_size || (size_t)total * elem_sz > output->alloc_size) {
+        return MARS_ERR_INVALID_TENSOR;
+    }
 
     /* Simple element-wise transpose (slow but correct) */
     int32_t coords[6] = {0};
     for (int32_t idx = 0; idx < total; idx++) {
-        /* Convert flat index to output coordinates */
         int32_t tmp = idx;
         for (int d = 0; d < (int)ndims; d++) {
             coords[d] = tmp / out_stride[d];
             tmp = tmp % out_stride[d];
         }
-
-        /* Map output coords to input coords via inverse perm */
         int32_t in_idx = 0;
         for (uint32_t d = 0; d < ndims; d++) {
             in_idx += coords[d] * in_stride[params->perm[d]];
         }
-
-        dst[idx] = src[in_idx];
+        memcpy(dst + (size_t)idx * elem_sz, src + (size_t)in_idx * elem_sz, elem_sz);
     }
 
     return MARS_OK;
@@ -1916,11 +2016,20 @@ static mars_error_t execute_upsample(mars_model_t *model, mars_runtime_layer_t *
     int out_h = output->desc.shape[1];
     int out_w = output->desc.shape[2];
 
-    int scale_h = params->scale_h > 0 ? params->scale_h : (out_h / in_h);
-    int scale_w = params->scale_w > 0 ? params->scale_w : (out_w / in_w);
+    if (in_h <= 0 || in_w <= 0 || channels <= 0 || out_h <= 0 || out_w <= 0) {
+        return MARS_ERR_INVALID_TENSOR;
+    }
 
-    int8_t *in = (int8_t *)input->vaddr;
-    int8_t *out = (int8_t *)output->vaddr;
+    int scale_h = params->scale_h > 0 ? (int)params->scale_h : (out_h / in_h);
+    int scale_w = params->scale_w > 0 ? (int)params->scale_w : (out_w / in_w);
+    if (scale_h <= 0 || scale_w <= 0) {
+        return MARS_ERR_INVALID_LAYER;
+    }
+
+    size_t elem_sz = (input->desc.dtype == MARS_DTYPE_FLOAT32) ? sizeof(float) : sizeof(int8_t);
+    uint8_t *in = (uint8_t *)input->vaddr;
+    uint8_t *out = (uint8_t *)output->vaddr;
+    size_t px_bytes = (size_t)channels * elem_sz;
 
     /* Nearest neighbor upsampling */
     for (int oh = 0; oh < out_h; oh++) {
@@ -1931,11 +2040,9 @@ static mars_error_t execute_upsample(mars_model_t *model, mars_runtime_layer_t *
             int iw = ow / scale_w;
             if (iw >= in_w) iw = in_w - 1;
 
-            for (int c = 0; c < channels; c++) {
-                int in_idx = ih * in_w * channels + iw * channels + c;
-                int out_idx = oh * out_w * channels + ow * channels + c;
-                out[out_idx] = in[in_idx];
-            }
+            size_t in_off = (size_t)(ih * in_w + iw) * px_bytes;
+            size_t out_off = (size_t)(oh * out_w + ow) * px_bytes;
+            memcpy(out + out_off, in + in_off, px_bytes);
         }
     }
 
@@ -1958,15 +2065,24 @@ static mars_error_t execute_relu(mars_model_t *model, mars_runtime_layer_t *laye
         numel *= input->desc.shape[i];
     }
 
-    /* LeakyReLU uses alpha=0.01 by default */
+    /* LeakyReLU honors desc->params.act.alpha (fallback 0.01f); ReLU6 clamps to [0, 6] */
     int is_leaky = (desc->type == MARS_LAYER_LEAKY_RELU);
-    float alpha = is_leaky ? 0.01f : 0.0f;
+    int is_relu6 = (desc->type == MARS_LAYER_RELU6);
+    float alpha = 0.0f;
+    if (is_leaky) {
+        alpha = (desc->params.act.alpha > 0.0f) ? desc->params.act.alpha : 0.01f;
+    }
 
     if (input->desc.dtype == MARS_DTYPE_FLOAT32) {
         const float *in = (const float *)input->vaddr;
         float *out = (float *)output->vaddr;
-        if (!is_leaky) {
+        if (!is_leaky && !is_relu6) {
             relu_float32_mxu_mt(in, out, numel);
+        } else if (is_relu6) {
+            for (size_t i = 0; i < numel; i++) {
+                float v = in[i];
+                out[i] = v < 0.0f ? 0.0f : (v > 6.0f ? 6.0f : v);
+            }
         } else {
             for (size_t i = 0; i < numel; i++) {
                 out[i] = in[i] > 0.0f ? in[i] : in[i] * alpha;
@@ -1975,11 +2091,13 @@ static mars_error_t execute_relu(mars_model_t *model, mars_runtime_layer_t *laye
     } else {
         const int8_t *in = (const int8_t *)input->vaddr;
         int8_t *out = (int8_t *)output->vaddr;
+        float sc = input->desc.scale > 0.0f ? input->desc.scale : 1.0f;
+        int32_t q6 = is_relu6 ? (int32_t)roundf(6.0f / sc) : 127;
+        if (q6 > 127) q6 = 127;
         for (size_t i = 0; i < numel; i++) {
             if (in[i] > 0) {
-                out[i] = in[i];
+                out[i] = (is_relu6 && in[i] > q6) ? (int8_t)q6 : in[i];
             } else if (is_leaky) {
-                /* Apply alpha with rounding */
                 int32_t v = (int32_t)(in[i] * alpha);
                 out[i] = (int8_t)(v < -128 ? -128 : v);
             } else {
@@ -2152,8 +2270,8 @@ static mars_error_t execute_layer(mars_model_t *model, mars_runtime_layer_t *lay
             return result;
 
         case MARS_LAYER_DEPTHWISE_CONV2D:
-            /* TODO: implement depthwise conv */
-            return MARS_OK;
+            if (!mars_is_quiet()) fprintf(stderr, "Mars: Unsupported layer type DEPTHWISE_CONV2D\n");
+            return MARS_ERR_INVALID_LAYER;
 
         case MARS_LAYER_MAXPOOL:
             result = execute_maxpool(model, layer);
@@ -2164,8 +2282,8 @@ static mars_error_t execute_layer(mars_model_t *model, mars_runtime_layer_t *lay
             return result;
 
         case MARS_LAYER_AVGPOOL:
-            /* TODO: implement avgpool */
-            return MARS_OK;
+            if (!mars_is_quiet()) fprintf(stderr, "Mars: Unsupported layer type AVGPOOL\n");
+            return MARS_ERR_INVALID_LAYER;
 
         case MARS_LAYER_RELU:
         case MARS_LAYER_RELU6:
@@ -2242,8 +2360,8 @@ static mars_error_t execute_layer(mars_model_t *model, mars_runtime_layer_t *lay
             return result;
 
         case MARS_LAYER_SOFTMAX:
-            /* TODO: implement softmax */
-            return MARS_OK;
+            if (!mars_is_quiet()) fprintf(stderr, "Mars: Unsupported layer type SOFTMAX\n");
+            return MARS_ERR_INVALID_LAYER;
 
         case MARS_LAYER_BATCHNORM:
             result = execute_batchnorm(model, layer);

@@ -66,7 +66,7 @@
 	status = "okay";
 };
 
-/* Hardware PWM controller (0x13460000) for E26 white LED dimming (PWM1 / PC16 / GPIO 80). */
+/* Hardware PWM controller (0x13460000) for E26 white LED dimming (stock PWM7 / PB16 / GPIO 48, FUNC2). */
 &pwm {
 	status = "okay";
 };

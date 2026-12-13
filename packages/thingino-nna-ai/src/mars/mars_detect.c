@@ -113,8 +113,8 @@ static float compute_iou(const Detection* a, const Detection* b) {
     return inter_area / union_area;
 }
 
-// Max detections we support (to avoid dynamic allocation)
-#define MAX_DETECTIONS 100
+// Max detections we support (matches main() detections[200])
+#define MAX_DETECTIONS 200
 
 // Non-Maximum Suppression - returns new count after suppression
 static int apply_nms(Detection* detections, int count, float nms_threshold) {
@@ -325,23 +325,29 @@ static int load_test_image(const char* path, uint8_t* rgb_data, int target_w, in
         // Skip single whitespace character before binary data
         fgetc(f);
 
+        if (ppm_w <= 0 || ppm_w > 1920 || ppm_h <= 0 || ppm_h > 4096 || maxval <= 0 || maxval > 255) {
+            QPRINTF("Invalid PPM dimensions/maxval: %dx%d maxval=%d\n", ppm_w, ppm_h, maxval);
+            fclose(f);
+            return -1;
+        }
+
         QPRINTF("Loading PPM image: %dx%d (maxval=%d)\n", ppm_w, ppm_h, maxval);
 
         if (ppm_w == target_w && ppm_h == target_h) {
-            size_t bytes_read = fread(rgb_data, 1, ppm_w * ppm_h * 3, f);
+            size_t need_bytes = (size_t)ppm_w * (size_t)ppm_h * 3U;
+            size_t bytes_read = fread(rgb_data, 1, need_bytes, f);
             fclose(f);
-            return (bytes_read == (size_t)(ppm_w * ppm_h * 3)) ? 0 : -1;
+            return (bytes_read == need_bytes) ? 0 : -1;
         }
 
         // Resize line-by-line
         QPRINTF("Resizing from %dx%d to %dx%d\n", ppm_w, ppm_h, target_w, target_h);
         long data_start = ftell(f);
-        uint8_t src_line[1920 * 3];
-        if (ppm_w > 1920) {
-            QPRINTF("Image too wide: %d > 1920\n", ppm_w);
+        if (data_start < 0) {
             fclose(f);
             return -1;
         }
+        uint8_t src_line[1920 * 3];
 
         int last_src_y = -1;
         for (int y = 0; y < target_h; y++) {
@@ -375,7 +381,9 @@ static int load_test_image(const char* path, uint8_t* rgb_data, int target_w, in
 // Preprocess RGB image to INT8 NHWC format
 // Uses symmetric quantization: int8 = float / scale (zero_point = 0)
 static void preprocess_image_int8(const uint8_t* rgb, int8_t* output, int w, int h, float scale) {
-    for (int i = 0; i < w * h * 3; i++) {
+    if (scale <= 0.0f) scale = 1.0f / 127.0f;
+    size_t n = (size_t)w * (size_t)h * 3u;
+    for (size_t i = 0; i < n; i++) {
         float val = rgb[i] / 255.0f;  // Normalize to [0, 1]
         int32_t quantized = (int32_t)(val / scale);
         // Clamp to int8 range
@@ -421,6 +429,7 @@ static void preprocess_image_float32_nchw(const uint8_t* rgb, float* output, int
 
 // Preprocess RGB image to INT8 NCHW format
 static void preprocess_image_int8_nchw(const uint8_t* rgb, int8_t* output, int w, int h, float scale) {
+    if (scale <= 0.0f) scale = 1.0f / 127.0f;
     int plane_size = w * h;
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
@@ -484,16 +493,16 @@ static int decode_head(const int8_t* data, float scale, int scale_idx,
                sigmoid(data[offset+174] * scale));
         // For scale 2, also print first 16 bytes and class scores
         if (scale_idx == 2 && p < 3) {
-            printf("      -> first 16: [%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]\n",
-                   data[offset+0], data[offset+1], data[offset+2], data[offset+3],
-                   data[offset+4], data[offset+5], data[offset+6], data[offset+7],
-                   data[offset+8], data[offset+9], data[offset+10], data[offset+11],
-                   data[offset+12], data[offset+13], data[offset+14], data[offset+15]);
+            QPRINTF("      -> first 16: [%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]\n",
+                    data[offset+0], data[offset+1], data[offset+2], data[offset+3],
+                    data[offset+4], data[offset+5], data[offset+6], data[offset+7],
+                    data[offset+8], data[offset+9], data[offset+10], data[offset+11],
+                    data[offset+12], data[offset+13], data[offset+14], data[offset+15]);
             int class0_raw = data[offset + 5];  // First class score for anchor 0
             float class0_conf = sigmoid(class0_raw * scale);
             float combined = sigmoid(data[offset+4] * scale) * class0_conf;
-            printf("      -> class0_raw=%d, class0_conf=%.3f, combined=%.3f\n",
-                   class0_raw, class0_conf, combined);
+            QPRINTF("      -> class0_raw=%d, class0_conf=%.3f, combined=%.3f\n",
+                    class0_raw, class0_conf, combined);
         }
     }
 
@@ -565,11 +574,13 @@ static int decode_head(const int8_t* data, float scale, int scale_idx,
                 float w = powf(sigmoid(bw) * 2.0f, 2) * anchors[scale_idx][a][0];
                 float h = powf(sigmoid(bh) * 2.0f, 2) * anchors[scale_idx][a][1];
 
+                float img_w_f = (float)(grid_w * stride);
+                float img_h_f = (float)(grid_h * stride);
                 Detection* det = &detections[num_dets++];
-                det->x1 = cx - w / 2;
-                det->y1 = cy - h / 2;
-                det->x2 = cx + w / 2;
-                det->y2 = cy + h / 2;
+                det->x1 = (cx - w / 2.0f) / (img_w_f > 0.0f ? img_w_f : 640.0f);
+                det->y1 = (cy - h / 2.0f) / (img_h_f > 0.0f ? img_h_f : 640.0f);
+                det->x2 = (cx + w / 2.0f) / (img_w_f > 0.0f ? img_w_f : 640.0f);
+                det->y2 = (cy + h / 2.0f) / (img_h_f > 0.0f ? img_h_f : 640.0f);
                 det->confidence = final_conf;
                 det->class_id = best_class;
             }
@@ -726,6 +737,10 @@ static int decode_tinydet_output(mars_model_t* model, Detection* detections, int
     }
 
     int num_classes = channels - 5;  // channels = 5 + num_classes (box4 + obj1 + classes)
+    if (grid_h <= 0 || grid_w <= 0 || channels < 6 || num_classes <= 0) {
+        QPRINTF("Error: Invalid TinyDet output dimensions (%dx%d ch=%d)\n", grid_w, grid_h, channels);
+        return 0;
+    }
     float scale = output->desc.scale;
     int stride_h = input_h / grid_h;  // e.g., 192/12 = 16
     int stride_w = input_w / grid_w;  // e.g., 320/20 = 16
@@ -772,14 +787,15 @@ static int decode_tinydet_output(mars_model_t* model, Detection* detections, int
                                                 (data_i8[(c) * spatial_size + (y) * grid_w + (x)] * scale))
     #define GET_VAL(ch, y, x) (is_nchw ? GET_VAL_NCHW(ch, y, x) : GET_VAL_NHWC(y, x, ch))
 
-    // Debug: print ALL 8 channels at [3,3] to verify channel layout
-    QPRINTF("  All 8 channels at [3,3]:\n");
-    for (int c = 0; c < 8; c++) {
-        float val = GET_VAL(c, 3, 3);
-        QPRINTF("    ch[%d]=%.2f ", c, val);
+    // Debug: print channels at [3,3] only when in-bounds and non-quiet
+    if (!g_quiet && grid_h > 3 && grid_w > 3) {
+        QPRINTF("  Channels at [3,3]:\n");
+        for (int c = 0; c < channels && c < 8; c++) {
+            float val = GET_VAL(c, 3, 3);
+            QPRINTF("    ch[%d]=%.2f ", c, val);
+        }
+        QPRINTF("\n");
     }
-    QPRINTF("\n");
-    QPRINTF("  Interpretation: obj=ch0, box=ch1-4, person=ch5, cat=ch6, dog=ch7\n");
 
     for (int y = 0; y < grid_h; y++) {
         for (int x = 0; x < grid_w; x++) {
@@ -893,6 +909,11 @@ static int decode_yolov5_heads(mars_model_t* model, Detection* detections, int m
                i, output->desc.shape[0], output->desc.shape[1],
                output->desc.shape[2], output->desc.shape[3], output->desc.scale);
 
+        size_t need_bytes = (size_t)grid_sizes[i] * (size_t)grid_sizes[i] * 255u;
+        if (output->alloc_size < need_bytes) {
+            QPRINTF("Warning: Head %d buffer too small (%zu < %zu)\n", i, output->alloc_size, need_bytes);
+            continue;
+        }
         num_dets = decode_head((const int8_t*)output->vaddr, output->desc.scale,
                                i, detections, max_detections, num_dets);
     }
@@ -1072,9 +1093,13 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Get input dimensions - detect NCHW vs NHWC
-    // NCHW: [1, 3, 160, 160] - channels (3) in position 1
-    // NHWC: [1, 160, 160, 3] - channels (3) in position 3
+    // Validate input dimensions before allocating or writing NNA nmem (guards untrusted .mars uploads)
+    if (input->desc.ndims < 4) {
+        QPRINTF("Invalid model input ndims=%u (expected >=4)\n", input->desc.ndims);
+        mars_free(model);
+        nna_deinit();
+        return 1;
+    }
     int s1 = input->desc.shape[1];
     int s2 = input->desc.shape[2];
     int s3 = input->desc.shape[3];
@@ -1093,8 +1118,17 @@ int main(int argc, char* argv[]) {
         QPRINTF("Model input (NHWC): %dx%dx%d (HxWxC)\n", input_h, input_w, input_c);
     }
 
+    size_t in_elem_sz = (input->desc.dtype == MARS_DTYPE_FLOAT32) ? sizeof(float) : sizeof(int8_t);
+    if (input_c != 3 || input_h < 16 || input_h > 2048 || input_w < 16 || input_w > 2048 ||
+        (size_t)input_h * (size_t)input_w * 3u * in_elem_sz > input->alloc_size) {
+        QPRINTF("Invalid model input shape %dx%dx%d (alloc=%zu)\n", input_h, input_w, input_c, input->alloc_size);
+        mars_free(model);
+        nna_deinit();
+        return 1;
+    }
+
     // Allocate image buffer from regular heap (doesn't need NNA memory)
-    uint8_t* rgb_image = (uint8_t*)malloc(input_h * input_w * 3);
+    uint8_t* rgb_image = (uint8_t*)malloc((size_t)input_h * (size_t)input_w * 3u);
     if (!rgb_image) {
         QPRINTF("Failed to allocate image buffer\n");
         mars_free(model);
@@ -1174,9 +1208,9 @@ int main(int argc, char* argv[]) {
         }
 
         if (!daemon_mode) QPRINTF("Preprocessing image...\n");
-        // Check input tensor dtype and format to use appropriate preprocessing
+        // Check input tensor dtype and format consistently with input_is_nchw
         int is_float32_input = (input->desc.dtype == MARS_DTYPE_FLOAT32);
-        int is_nhwc = (input->desc.format == MARS_FORMAT_NHWC);
+        int is_nhwc = (input->desc.format == MARS_FORMAT_NHWC) || !input_is_nchw;
 
         if (is_float32_input && is_nhwc) {
             preprocess_image_float32_nhwc(rgb_image, (float*)input->vaddr, input_w, input_h);
@@ -1243,9 +1277,10 @@ int main(int argc, char* argv[]) {
             if (num_dets == 0) {
                 QPRINTF("  No detections above threshold (%.0f%%)\n", CONF_THRESHOLD * 100);
             }
-
-            // Draw bounding boxes and save output image if requested
-            if (output_path && num_dets > 0) {
+        }
+        // Draw bounding boxes and save output image if requested (works in both normal and -q modes)
+        if (!daemon_mode && output_path) {
+            if (num_dets > 0) {
                 if (orig_image && orig_w > 0 && orig_h > 0) {
                     draw_detections(orig_image, orig_w, orig_h, detections, num_dets);
                     save_image(output_path, orig_image, orig_w, orig_h);
@@ -1253,7 +1288,7 @@ int main(int argc, char* argv[]) {
                     draw_detections(rgb_image, input_w, input_h, detections, num_dets);
                     save_image(output_path, rgb_image, input_w, input_h);
                 }
-            } else if (output_path) {
+            } else {
                 if (orig_image && orig_w > 0 && orig_h > 0) {
                     save_image(output_path, orig_image, orig_w, orig_h);
                 } else {

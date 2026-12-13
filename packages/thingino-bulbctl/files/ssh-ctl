@@ -10,12 +10,26 @@ SSH_CONF="${ROOT}/etc/wyze-bulb-ssh.conf"
 SSH_KEYS="${ROOT}/root/.ssh/authorized_keys"
 
 json_esc() {
-	printf '%s' "$1" | awk '{
-		gsub(/\\/, "\\\\");
-		gsub(/"/, "\\\"");
-		gsub(/\r/, "");
-		gsub(/\t/, "\\t");
-		printf "%s", (NR>1 ? "\\n" : "") $0;
+	printf '%s' "$1" | awk 'BEGIN {
+		bs = sprintf("%c", 92); qt = sprintf("%c", 34)
+		for (k = 1; k < 32; k++) ctrl[sprintf("%c", k)] = sprintf("%su%04x", bs, k)
+		ctrl[sprintf("%c", 8)]  = bs "b"
+		ctrl[sprintf("%c", 9)]  = bs "t"
+		ctrl[sprintf("%c", 12)] = bs "f"
+		ctrl[sprintf("%c", 13)] = bs "r"
+		first = 1
+	}
+	{
+		if (!first) printf "%sn", bs
+		first = 0
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			if (c == bs) printf "%s%s", bs, bs
+			else if (c == qt) printf "%s%s", bs, qt
+			else if (c in ctrl) printf "%s", ctrl[c]
+			else printf "%s", c
+		}
 	}'
 }
 
@@ -30,8 +44,8 @@ get_enabled() {
 set_enabled() {
 	val="$1"
 	mkdir -p "$(dirname "$SSH_CONF")"
-	printf 'enabled=%s\n' "$val" > "${SSH_CONF}.tmp.$$"
-	mv -f "${SSH_CONF}.tmp.$$" "$SSH_CONF"
+	printf 'enabled=%s\n' "$val" > "${SSH_CONF}.tmp.$$" || { rm -f "${SSH_CONF}.tmp.$$"; return 1; }
+	mv -f "${SSH_CONF}.tmp.$$" "$SSH_CONF" || return 1
 	if [ -z "$ROOT" ] && [ -x /etc/init.d/S30dropbear ]; then
 		if [ "$val" = "1" ]; then
 			/etc/init.d/S30dropbear start >/dev/null 2>&1 || true
@@ -46,15 +60,17 @@ print_status() {
 	en_b="false"; [ "$en" = "1" ] && en_b="true"
 	run_b="$en_b"
 	if [ -z "$ROOT" ]; then
-		if pidof dropbear >/dev/null 2>&1; then
-			run_b="true"
-		else
-			run_b="false"
+		run_b="false"
+		if [ -r /run/dropbear.pid ]; then
+			_dp=$(cat /run/dropbear.pid 2>/dev/null | tr -cd '0-9')
+			if [ -n "$_dp" ] && kill -0 "$_dp" 2>/dev/null; then
+				run_b="true"
+			fi
 		fi
 	fi
 	kc=0
-	if [ -f "$SSH_KEYS" ]; then
-		kc=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$SSH_KEYS" 2>/dev/null || echo 0)
+	if [ -r "$SSH_KEYS" ]; then
+		kc=$(awk '/^(ssh-|ecdsa-|sk-)/ { c++ } END { print c + 0 }' "$SSH_KEYS" 2>/dev/null || echo 0)
 	fi
 	msg="${1:-}"
 	if [ -n "$msg" ]; then
@@ -86,12 +102,14 @@ case "$cmd" in
 		mkdir -p "$(dirname "$SSH_KEYS")"
 		chmod 0700 "$(dirname "$SSH_KEYS")" 2>/dev/null || true
 		umask 077
+		_ktmp="${SSH_KEYS}.tmp.$$"
 		if [ -n "$keys_in" ]; then
-			printf '%s\n' "$keys_in" | tr -d '\r' | grep -E '^(ssh-|ecdsa-|sk-)' > "$SSH_KEYS" || : > "$SSH_KEYS"
+			printf '%s\n' "$keys_in" | tr -d '\r' | grep -E '^(ssh-|ecdsa-|sk-)' > "$_ktmp" || : > "$_ktmp"
 		else
-			: > "$SSH_KEYS"
+			: > "$_ktmp"
 		fi
-		chmod 0600 "$SSH_KEYS" 2>/dev/null || true
+		chmod 0600 "$_ktmp" 2>/dev/null || true
+		mv -f "$_ktmp" "$SSH_KEYS" || { rm -f "$_ktmp"; exit 1; }
 		print_status "SSH authorized keys updated"
 		;;
 	-h|--help|help)

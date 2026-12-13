@@ -1,0 +1,292 @@
+From: Wyze Bulb Cam GPL Contributors <opensource@local>
+Subject: [PATCH] onvif: enforce managed NVR IP lock, fix b64_decode/nonce bounds, gate events_service PRE_AUTH, constant-time auth, and Y2038 calendar checks
+
+1. Fix b64_decode() in utils.c: initialize olen=0 and verify mbedtls/wolfssl
+   return codes so invalid base64 in WS-Security Nonce cannot leave stack
+   garbage or overflow the 128-byte auth buffer.
+2. Enforce /etc/wyze-adopt.conf managed=1 / nvr_ip fail-closed IP lock on all
+   /onvif/* CGI endpoints (loopback + nvr_ip only, HTTP 403 otherwise).
+3. Gate events_service PRE_AUTH override on anonymous mode only, add constant-time
+   ct_str_eq() for WS-Security username/PasswordText/digest, and mask password in
+   DEBUG logs.
+4. Harden SetNTP (FromDHCP=true + separate timectl exit check) and
+   SetSystemDateAndTime (calendar + 32-bit time_t 2020..2037 validation emitting
+   ter:InvalidDateTime SOAP fault).
+
+Signed-off-by: Wyze Bulb Cam GPL Contributors <opensource@local>
+---
+diff -ruN a/src/device_service.c b/src/device_service.c
+--- a/src/device_service.c	2026-12-13 03:52:00.393003495 -0600
++++ b/src/device_service.c	2026-12-13 03:52:00.428968628 -0600
+@@ -1377,6 +1377,10 @@
+ 
+     if (from_dhcp && strcasecmp(from_dhcp, "true") == 0 && (!server || !server[0])) {
+         log_info("SetNTP: FromDHCP=true");
++        if (!getenv("WYZE_ONVIF_NO_SYS")) {
++            (void) system("rm -f /etc/ntp.source; chmod 0644 /etc/default/ntp.conf 2>/dev/null; "
++                          "( /etc/init.d/S49ntpd restart || timectl sync ) </dev/null >/dev/null 2>&1 &");
++        }
+         send_empty_response("tds", "SetNTP");
+         return 0;
+     }
+@@ -1393,8 +1397,7 @@
+ 
+     if (!getenv("WYZE_ONVIF_NO_SYS")) {
+         int n = snprintf(cmd, sizeof(cmd),
+-                         "timectl set-ntp --source user \"%s\" </dev/null >/dev/null 2>&1; "
+-                         "( /etc/init.d/S49ntpd restart || timectl sync ) </dev/null >/dev/null 2>&1 &",
++                         "timectl set-ntp --source user \"%s\" </dev/null >/dev/null 2>&1",
+                          server);
+         if (n < 0 || (size_t) n >= sizeof(cmd)) {
+             send_fault("device_service",
+@@ -1407,7 +1410,8 @@
+         }
+         log_info("SetNTP: configuring NTP server %s", server);
+         if (system(cmd) != 0)
+-            log_warn("SetNTP: command returned non-zero");
++            log_warn("SetNTP: timectl set-ntp returned non-zero");
++        (void) system("( /etc/init.d/S49ntpd restart || timectl sync ) </dev/null >/dev/null 2>&1 &");
+     }
+ 
+     send_empty_response("tds", "SetNTP");
+@@ -1440,28 +1444,41 @@
+         hour  = atoi(hour_s);
+         min   = atoi(min_s);
+         sec   = atoi(sec_s);
+-        if (year >= 2020 && year <= 2099 && month >= 1 && month <= 12 &&
+-            day >= 1 && day <= 31 && hour >= 0 && hour <= 23 &&
++        static const int dim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
++        int max_day = (month >= 1 && month <= 12) ? dim[month - 1] : 0;
++        if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)))
++            max_day = 29;
++        /* Clamp to 2020..2037 for 32-bit time_t on MIPS32le */
++        if (year >= 2020 && year <= 2037 && month >= 1 && month <= 12 &&
++            day >= 1 && day <= max_day && hour >= 0 && hour <= 23 &&
+             min >= 0 && min <= 59 && sec >= 0 && sec <= 59) {
+             if (!getenv("WYZE_ONVIF_NO_SYS")) {
+                 if (is_ntp) {
+-                    // Air-gapped NVR (e.g. Linksys E8350 NVR) sends DateTimeType=NTP
+-                    // with UTCDateTime so the clock jumps immediately before ntpd syncs.
+                     snprintf(cmd, sizeof(cmd),
+-                             "date -u -s \"%04d-%02d-%02d %02d:%02d:%02d\" </dev/null >/dev/null 2>&1; "
+-                             "( timectl sync ) </dev/null >/dev/null 2>&1 &",
++                             "date -u -s \"%04d-%02d-%02d %02d:%02d:%02d\" </dev/null >/dev/null 2>&1",
+                              year, month, day, hour, min, sec);
++                    log_info("SetSystemDateAndTime: setting UTC time via: %s", cmd);
++                    if (system(cmd) != 0)
++                        log_warn("SetSystemDateAndTime: date -u -s returned non-zero");
++                    (void) system("( timectl sync ) </dev/null >/dev/null 2>&1 &");
+                 } else {
+                     snprintf(cmd, sizeof(cmd),
+                              "timectl set-time \"%04d-%02d-%02d %02d:%02d:%02d\" </dev/null >/dev/null 2>&1",
+                              year, month, day, hour, min, sec);
++                    log_info("SetSystemDateAndTime: setting time via: %s", cmd);
++                    if (system(cmd) != 0)
++                        log_warn("SetSystemDateAndTime: timectl set-time returned non-zero");
+                 }
+-                log_info("SetSystemDateAndTime: setting time via: %s", cmd);
+-                if (system(cmd) != 0)
+-                    log_warn("SetSystemDateAndTime: command returned non-zero");
+             }
+         } else {
+             log_warn("SetSystemDateAndTime: out-of-range date/time values");
++            send_fault("device_service",
++                       "Sender",
++                       "ter:InvalidArgVal",
++                       "ter:InvalidDateTime",
++                       "Invalid date or time",
++                       "UTCDateTime must be a valid calendar date between 2020 and 2037");
++            return -1;
+         }
+     } else if (is_ntp) {
+         log_info("SetSystemDateAndTime: NTP mode requested without UTCDateTime; triggering sync");
+diff -ruN a/src/onvif_simple_server.c b/src/onvif_simple_server.c
+--- a/src/onvif_simple_server.c	2026-12-13 03:52:00.393003495 -0600
++++ b/src/onvif_simple_server.c	2026-12-13 03:52:00.428968628 -0600
+@@ -101,6 +101,59 @@
+     fprintf(stderr, "\t\tprint this help\n");
+ }
+ 
++static int ct_str_eq(const char *a, const char *b)
++{
++    if (!a || !b)
++        return 0;
++    size_t la = strlen(a);
++    size_t lb = strlen(b);
++    unsigned char diff = (unsigned char) (la != lb);
++    size_t n = la < lb ? la : lb;
++    for (size_t i = 0; i < n; i++)
++        diff |= (unsigned char) ((unsigned char) a[i] ^ (unsigned char) b[i]);
++    return diff == 0;
++}
++
++static void enforce_managed_nvr_lock(void)
++{
++    if (getenv("WYZE_ONVIF_IGNORE_MANAGED"))
++        return;
++    FILE *fp = fopen("/etc/wyze-adopt.conf", "r");
++    if (!fp)
++        return;
++    int managed = 0;
++    char nvr_ip[128] = "";
++    char line[256];
++    while (fgets(line, sizeof(line), fp)) {
++        size_t len = strlen(line);
++        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
++            line[--len] = '\0';
++        if (strcmp(line, "managed=1") == 0)
++            managed = 1;
++        else if (strncmp(line, "nvr_ip=", 7) == 0)
++            snprintf(nvr_ip, sizeof(nvr_ip), "%s", line + 7);
++    }
++    fclose(fp);
++    if (!managed)
++        return;
++
++    const char *remote = getenv("REMOTE_ADDR");
++    if (!remote)
++        remote = "";
++    if (strncasecmp(remote, "::ffff:", 7) == 0)
++        remote += 7;
++    /* Fail closed when managed=1: permit only loopback or exact nvr_ip */
++    if (strcmp(remote, "127.0.0.1") == 0 || strcmp(remote, "::1") == 0)
++        return;
++    if (nvr_ip[0] != '\0' && strcmp(remote, nvr_ip) == 0)
++        return;
++
++    printf("Status: 403 Forbidden\r\n");
++    printf("Content-Type: text/plain\r\n\r\n");
++    printf("Managed by NVR\n");
++    exit(EXIT_SUCCESS);
++}
++
+ int main(int argc, char **argv)
+ {
+     char *tmp;
+@@ -185,6 +238,8 @@
+         exit(EXIT_SUCCESS);
+     }
+ 
++    enforce_managed_nvr_lock();
++
+     // Check if the service name is sent as a last argument
+     if (argc > 1) {
+         tmp = argv[argc - 1];
+@@ -446,17 +501,20 @@
+             security.password = get_element("Password", "Header");
+ 
+             if (security.password != NULL) {
+-                log_debug("Security: password = %s", security.password);
++                log_debug("Security: password = ***");
+             } else {
+                 auth_error = 2;
+             }
+ 
++            memset(nonce, 0, sizeof(nonce));
++            nonce_size = sizeof(nonce);
+             security.nonce = get_element("Nonce", "Header");
+             if (security.nonce != NULL) {
+                 log_debug("Security: nonce = %s", security.nonce);
+ 
+                 b64_decode((unsigned char *) security.nonce, strlen(security.nonce), nonce, &nonce_size);
+             } else {
++                nonce_size = 0;
+                 auth_error = 3;
+             }
+ 
+@@ -471,13 +529,18 @@
+             if (auth_error == 0) {
+                 // Calculate digest and check the password
+                 // Digest = B64ENCODE( SHA1( B64DECODE( Nonce ) + Date + Password ) )
++                size_t clen = security.created ? strlen(security.created) : 0;
++                size_t plen = service_ctx.password ? strlen(service_ctx.password) : 0;
+                 if (!service_ctx.password) {
+                     auth_error = 10;
+-                } else if (strcmp(service_ctx.username, security.username) == 0 &&
+-                           strcmp(service_ctx.password, security.password) == 0) {
++                } else if (ct_str_eq(service_ctx.username, security.username) &&
++                           ct_str_eq(service_ctx.password, security.password)) {
+                     auth_error = 0;
+-                } else if (nonce_size + strlen(security.created) + strlen(service_ctx.password) > sizeof(auth)) {
+-                    log_error("Authentication data too large");
++                } else if (nonce_size == 0 || nonce_size > sizeof(nonce) ||
++                           nonce_size > sizeof(auth) ||
++                           clen > sizeof(auth) - nonce_size ||
++                           plen > sizeof(auth) - nonce_size - clen) {
++                    log_error("Authentication data invalid or too large");
+                     auth_error = 10;
+                 } else {
+                     memcpy(auth, nonce, nonce_size);
+@@ -513,15 +576,15 @@
+                     log_debug("Auth debug: computed digest='%s'", digest);
+                     log_debug("Auth debug: received digest='%s'", security.password ? security.password : "(null)");
+ 
+-                    if ((strcmp(service_ctx.username, security.username) != 0) || (strcmp(security.password, digest) != 0)) {
++                    if (!ct_str_eq(service_ctx.username, security.username) || !ct_str_eq(security.password, digest)) {
+                         auth_error = 10;
+                     }
+                 }
+             } else if ((auth_error == 3 || auth_error == 4) &&
+                        security.username != NULL && security.password != NULL &&
+                        service_ctx.password != NULL &&
+-                       strcmp(service_ctx.username, security.username) == 0 &&
+-                       strcmp(service_ctx.password, security.password) == 0) {
++                       ct_str_eq(service_ctx.username, security.username) &&
++                       ct_str_eq(service_ctx.password, security.password)) {
+                 // Accept WS-Security PasswordText (plaintext token without Nonce/Created)
+                 auth_error = 0;
+             }
+@@ -646,7 +709,8 @@
+      * This covers GetEventProperties, CreatePullPointSubscription, PullMessages,
+      * Renew, Unsubscribe, SetSynchronizationPoint and GetServiceCapabilities.
+      */
+-    if ((strcasecmp("events_service", prog_name) == 0)
++    if ((service_ctx.auth_required == 0 || service_ctx.username == NULL)
++        && (strcasecmp("events_service", prog_name) == 0)
+         && (strcasecmp("GetServiceCapabilities", method) == 0 || strcasecmp("GetEventProperties", method) == 0
+             || strcasecmp("CreatePullPointSubscription", method) == 0
+             || strcasecmp("PullMessages", method) == 0 || strcasecmp("Renew", method) == 0 || strcasecmp("Unsubscribe", method) == 0
+diff -ruN a/src/utils.c b/src/utils.c
+--- a/src/utils.c	2026-12-13 03:52:00.389007370 -0600
++++ b/src/utils.c	2026-12-13 03:52:00.428968628 -0600
+@@ -1162,17 +1162,35 @@
+  */
+ void b64_decode(unsigned char *input, unsigned int input_size, unsigned char *output, unsigned long *output_size)
+ {
++    unsigned long cap = output_size ? *output_size : 0;
++    if (!input || !output || !output_size || cap == 0) {
++        if (output_size)
++            *output_size = 0;
++        return;
++    }
+ #ifdef HAVE_WOLFSSL
+-    word32 olen;
+-    Base64_Decode((const unsigned char *) input, input_size, output, &olen);
++    word32 olen = (word32) cap;
++    if (Base64_Decode((const unsigned char *) input, input_size, output, &olen) != 0 || olen > cap) {
++        memset(output, 0, cap);
++        *output_size = 0;
++        return;
++    }
+     *output_size = olen;
+ #else
+ #ifdef HAVE_MBEDTLS
+-    size_t olen;
+-    mbedtls_base64_decode(output, *output_size, &olen, input, input_size);
+-    *output_size = olen;
++    size_t olen = 0;
++    if (mbedtls_base64_decode(output, cap, &olen, input, input_size) != 0 || olen > cap) {
++        memset(output, 0, cap);
++        *output_size = 0;
++        return;
++    }
++    *output_size = (unsigned long) olen;
+ #else
+     base64_decode(input, input_size, output, output_size);
++    if (*output_size > cap) {
++        memset(output, 0, cap);
++        *output_size = 0;
++    }
+ #endif
+ #endif
+ }

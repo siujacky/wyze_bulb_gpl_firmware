@@ -132,6 +132,7 @@ textarea.codein{width:100%;min-height:110px;padding:10px 12px;border:1px solid v
 .sw.on::after{left:22px}
 .seg{display:inline-flex;background:var(--segbg);padding:2px;border-radius:9px;gap:2px}
 .seg button{border:0;background:transparent;color:var(--text);padding:6px 12px;min-height:34px;border-radius:7px;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s}
+@media (pointer:coarse){.seg button{min-height:44px}}
 .seg button[aria-pressed="true"]{background:var(--segsel);box-shadow:0 1px 3px rgba(0,0,0,.14)}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:48px;margin-top:10px;border:0;border-radius:12px;background:var(--accent);color:#FFFFFF;font-size:16px;font-weight:600;cursor:pointer;text-decoration:none;transition:filter .15s,transform .08s,opacity .15s}
 .btn:not(:disabled):hover{filter:brightness(1.06)}
@@ -271,6 +272,13 @@ __SVG_SPRITE__
     </header>
 
     <div class="wrap">
+      <div id="auth_banner" class="banner err" role="alert" hidden style="margin-bottom:14px">
+        <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
+        <div class="grow">
+          <strong>Sign-in required:</strong> Your session needs HTTP Basic Auth credentials.
+        </div>
+        <button class="btn sm" type="button" id="btn_auth_reload">Sign In</button>
+      </div>
       <!-- LIVE VIEW & E26 BULB -->
       <section id="p_live" data-page="live">
         <div>
@@ -315,9 +323,9 @@ __SVG_SPRITE__
               <span class="tile" style="background:#FF9500"><svg class="ic" aria-hidden="true"><use href="#i-bulb"/></svg></span>
               <div class="grow">
                 <p class="lbl">Floodlight Power</p>
-                <p class="desc" id="bulb_desc">PWM Channel 1 (PC16 / GPIO 80)</p>
+                <p class="desc" id="bulb_desc">PWM Channel 7 (PB16 / GPIO 48)</p>
               </div>
-              <button class="sw" id="sw_bulb" type="button" role="switch" aria-checked="false" aria-label="Floodlight power"></button>
+              <button class="sw on" id="sw_bulb" type="button" role="switch" aria-checked="true" aria-label="Floodlight power"></button>
             </div>
             <div class="cell col">
               <div style="display:flex;justify-content:space-between;align-items:center">
@@ -429,7 +437,7 @@ __SVG_SPRITE__
                 <p class="lbl">Save Event Snapshots</p>
                 <p class="desc" id="ai_ev_store_desc">Stores detection snapshots on microSD (or RAM ring)</p>
               </div>
-              <button class="sw" id="sw_ai_snap" type="button" role="switch" aria-checked="true" aria-label="Save AI event snapshots"></button>
+              <button class="sw on" id="sw_ai_snap" type="button" role="switch" aria-checked="true" aria-label="Save AI event snapshots"></button>
             </div>
             <div class="cell">
               <div class="grow">
@@ -474,7 +482,7 @@ __SVG_SPRITE__
                 <span class="desc" id="ai_model_txt">Checking /etc/models/tinydet.mars…</span>
               </div>
               <div class="btnrow">
-                <input id="ai_model_file" type="file" accept=".mars" style="font-size:13px;max-width:220px">
+                <input id="ai_model_file" type="file" accept=".mars" aria-label="Select Mars neural network model file" style="font-size:13px;max-width:220px">
                 <button class="btn sm sec" id="btn_ai_model_up" type="button">Upload Model</button>
               </div>
             </div>
@@ -501,15 +509,16 @@ __SVG_SPRITE__
       <!-- CAMERA & LIGHTING -->
       <section id="p_camera" data-page="camera" hidden>
         <h1 class="large">Camera &amp; Lighting</h1>
-        <p class="subhead">GC3003A video settings, OSD label, and E26 white LED hardware driver.</p>
+        <p class="subhead">GC3003A video, E26 bulb driver, RTSP server, and ONVIF configuration.</p>
 
         <section style="margin-top:16px">
           <h2 class="hdr">Identity &amp; Video</h2>
           <div class="group">
             <div class="cell"><label class="lbl" for="cfg_name">Camera Name</label><input id="cfg_name" class="field" maxlength="32" placeholder="wyze-bulbcam"></div>
+            <div class="cell"><div class="grow"><p class="lbl">Video Watermark (OSD)</p><p class="desc">Hardware burned-in label &amp; timestamp on HD/SD video</p></div><button class="sw on" id="cfg_osd_en" type="button" role="switch" aria-checked="true" aria-label="Video Watermark (OSD)"></button></div>
             <div class="cell"><label class="lbl" for="cfg_osd">Video OSD Label</label><input id="cfg_osd" class="field" maxlength="32" placeholder="Porch Bulb Cam"></div>
-            <div class="cell"><div class="grow"><p class="lbl">Horizontal Flip</p></div><button class="sw" id="cfg_hflip" type="button" role="switch" aria-checked="false"></button></div>
-            <div class="cell"><div class="grow"><p class="lbl">Vertical Flip</p></div><button class="sw" id="cfg_vflip" type="button" role="switch" aria-checked="false"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">Horizontal Flip</p></div><button class="sw" id="cfg_hflip" type="button" role="switch" aria-checked="false" aria-label="Horizontal Flip"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">Vertical Flip</p></div><button class="sw" id="cfg_vflip" type="button" role="switch" aria-checked="false" aria-label="Vertical Flip"></button></div>
           </div>
         </section>
 
@@ -588,21 +597,63 @@ __SVG_SPRITE__
               </select>
               <svg class="ic" style="width:14px;height:14px;color:var(--sub)"><use href="#i-down"/></svg>
             </div>
-            <div class="cell"><label class="lbl" for="cfg_pwm_ch">PWM Channel (0–7)</label><input id="cfg_pwm_ch" class="field" type="number" min="0" max="7" value="1"></div>
-            <div class="cell"><label class="lbl" for="cfg_en_gpio">Enable GPIO Pin</label><input id="cfg_en_gpio" class="field" type="number" min="-1" max="127" value="79"></div>
+            <div class="cell"><label class="lbl" for="cfg_pwm_ch">PWM Channel (0–7)</label><input id="cfg_pwm_ch" class="field" type="number" min="0" max="7" value="7"></div>
+            <div class="cell"><label class="lbl" for="cfg_en_gpio">Enable GPIO Pin</label><input id="cfg_en_gpio" class="field" type="number" min="-1" max="127" value="-1"></div>
           </div>
-          <p class="foot">Stock Wyze Bulb Cam uses T41 PWM1 (PC16 / GPIO 80) with enable GPIO 79 (PC15). Changes persist to <code>/etc/thingino.json</code>.</p>
+          <p class="foot">Stock Wyze Bulb Cam uses T41 PWM7 (PB16 / GPIO 48, no separate enable GPIO: <code>-1</code>). Changes persist to <code>/etc/thingino.json</code>.</p>
           <button class="btn" id="btn_save_cam" type="button">Save Camera &amp; Lighting</button>
         </section>
 
         <section style="margin-top:16px">
-          <h2 class="hdr">Local RTSP &amp; ONVIF Streams</h2>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:0 16px 7px">
+            <h2 class="hdr" style="padding:0">Local RTSP &amp; ONVIF Streams</h2>
+            <button class="btn sm sec" id="btn_copy_urls" type="button">Copy URLs</button>
+          </div>
           <div class="group">
             <div class="cell col">
               <p class="lbl">Direct Local URLs (Zero Cloud)</p>
-              <div class="codebox" id="rtsp_urls">rtsp://&lt;camera-ip&gt;:554/ch0 (1080p HD)&#10;rtsp://&lt;camera-ip&gt;:554/ch1 (360p SD)&#10;http://&lt;camera-ip&gt;/onvif/device_service</div>
+              <div class="codebox" id="rtsp_urls">rtsp://&lt;camera-ip&gt;:554/ch0  (1920x1080)&#10;rtsp://&lt;camera-ip&gt;:554/ch1  (640x360)&#10;http://&lt;camera-ip&gt;/onvif/device_service  (open / no auth)</div>
             </div>
           </div>
+        </section>
+
+        <section style="margin-top:16px">
+          <h2 class="hdr">RTSP Server</h2>
+          <div class="group">
+            <div class="cell"><div class="grow"><p class="lbl">Require RTSP Authentication</p><p class="desc">Protect RTSP streams with username and password</p></div><button class="sw" id="sw_rtsp_auth" type="button" role="switch" aria-checked="false" aria-label="Require RTSP authentication"></button></div>
+            <div class="cell">
+              <label class="lbl" for="cfg_rtsp_mode">Auth Mode</label>
+              <select id="cfg_rtsp_mode" class="field">
+                <option value="both" selected>Digest + Basic (Max Compat)</option>
+                <option value="digest">Digest Only</option>
+                <option value="basic">Basic Only</option>
+              </select>
+              <svg class="ic" style="width:14px;height:14px;color:var(--sub)"><use href="#i-down"/></svg>
+            </div>
+            <div class="cell"><label class="lbl" for="cfg_rtsp_user">RTSP Username</label><input id="cfg_rtsp_user" class="field" maxlength="32" value="admin" placeholder="admin" autocapitalize="off" spellcheck="false"></div>
+            <div class="cell"><label class="lbl" for="cfg_rtsp_pass">RTSP Password</label><input id="cfg_rtsp_pass" class="field" type="password" maxlength="64" autocomplete="new-password" placeholder="Set password when enabling auth"></div>
+            <div class="cell"><label class="lbl" for="cfg_rtsp_port">RTSP Port</label><input id="cfg_rtsp_port" class="field" type="number" min="1" max="65535" value="554"></div>
+            <div class="cell"><label class="lbl" for="cfg_rtsp_ch0">Main Stream Path</label><input id="cfg_rtsp_ch0" class="field" maxlength="32" value="ch0" placeholder="ch0" autocapitalize="off" spellcheck="false"></div>
+            <div class="cell"><label class="lbl" for="cfg_rtsp_ch1">Sub Stream Path</label><input id="cfg_rtsp_ch1" class="field" maxlength="32" value="ch1" placeholder="ch1" autocapitalize="off" spellcheck="false"></div>
+          </div>
+          <p class="foot">Open on local LAN until an Admin or RTSP password is set (no hardcoded default password). Saving restarts Prudynt (~2 s) and updates ONVIF stream URIs.</p>
+          <button class="btn" id="btn_save_rtsp" type="button">Save RTSP Settings</button>
+        </section>
+
+        <section style="margin-top:16px">
+          <h2 class="hdr">ONVIF Server</h2>
+          <div class="group">
+            <div class="cell"><div class="grow"><p class="lbl">Enable ONVIF</p><p class="desc">SOAP endpoint at <code>/onvif/device_service</code> (HTTP :80)</p></div><button class="sw on" id="sw_onvif_en" type="button" role="switch" aria-checked="true" aria-label="Enable ONVIF server"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">WS-Discovery (UDP 3702)</p><p class="desc">Auto-discovery for NVRs (Fuss NVR, Frigate, Blue Iris, Home Assistant, Synology)</p></div><button class="sw on" id="sw_onvif_disc" type="button" role="switch" aria-checked="true" aria-label="Enable ONVIF WS-Discovery"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">ONVIF Events &amp; Notify</p><p class="desc">WS-BaseNotification motion and alarm event service</p></div><button class="sw on" id="sw_onvif_ev" type="button" role="switch" aria-checked="true" aria-label="Enable ONVIF events"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">ONVIF Media2 (H.265)</p><p class="desc">Expose ONVIF Media2 profile service for HEVC / H.265 NVRs</p></div><button class="sw" id="sw_onvif_m2" type="button" role="switch" aria-checked="false" aria-label="Enable ONVIF Media2"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">Require ONVIF Authentication</p><p class="desc">Accepts WS-Security PasswordDigest, PasswordText, and HTTP Basic</p></div><button class="sw" id="sw_onvif_auth" type="button" role="switch" aria-checked="false" aria-label="Require ONVIF authentication"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">Use RTSP Credentials</p><p class="desc">Turn off to configure a separate ONVIF-only username and password</p></div><button class="sw on" id="sw_onvif_sync" type="button" role="switch" aria-checked="true" aria-label="Use RTSP credentials for ONVIF"></button></div>
+            <div class="cell" id="onvif_cred_u_row" hidden><label class="lbl" for="cfg_onvif_user">ONVIF Username</label><input id="cfg_onvif_user" class="field" maxlength="32" placeholder="onvif" autocapitalize="off" spellcheck="false"></div>
+            <div class="cell" id="onvif_cred_p_row" hidden><label class="lbl" for="cfg_onvif_pass">ONVIF Password</label><input id="cfg_onvif_pass" class="field" type="password" maxlength="64" autocomplete="new-password" placeholder="Leave blank to keep current"></div>
+          </div>
+          <p class="foot">When <strong>Use RTSP Credentials</strong> is on, ONVIF automatically shares your configured RTSP username and password.</p>
+          <button class="btn" id="btn_save_onvif" type="button">Save ONVIF Settings</button>
         </section>
       </section>
 
@@ -630,7 +681,7 @@ __SVG_SPRITE__
         <section style="margin-top:16px">
           <h2 class="hdr">Cloud Relay Configuration</h2>
           <div class="group">
-            <div class="cell"><div class="grow"><p class="lbl">Enable Fuss-Cam Cloud</p><p class="desc" id="fc_state_txt">Disabled (LAN-only air-gap)</p></div><button class="sw" id="fc_en" type="button" role="switch" aria-checked="false"></button></div>
+            <div class="cell"><div class="grow"><p class="lbl">Enable Fuss-Cam Cloud</p><p class="desc" id="fc_state_txt">Disabled (LAN-only air-gap)</p></div><button class="sw" id="fc_en" type="button" role="switch" aria-checked="false" aria-label="Enable Fuss-Cam Cloud"></button></div>
             <div class="cell"><label class="lbl" for="fc_server">Relay Server URL</label><input id="fc_server" class="field" maxlength="148" value="https://fuss-cam.us" placeholder="https://fuss-cam.us"></div>
             <div class="cell"><label class="lbl" for="fc_label">Device Label</label><input id="fc_label" class="field" maxlength="32" value="Wyze Bulb Cam"></div>
             <div class="cell">
@@ -726,7 +777,7 @@ __SVG_SPRITE__
         <h1 class="large">IP Address &amp; DNS</h1>
         <p class="subhead">Uses your router DHCP DNS by default — zero hardcoded Google or OpenDNS bypass.</p>
         <div class="group" style="margin-top:14px">
-          <div class="cell"><div class="grow"><p class="lbl">Use DHCP (Automatic)</p></div><button class="sw on" id="ip_dhcp" type="button" role="switch" aria-checked="true"></button></div>
+          <div class="cell"><div class="grow"><p class="lbl">Use DHCP (Automatic)</p></div><button class="sw on" id="ip_dhcp" type="button" role="switch" aria-checked="true" aria-label="Use DHCP (Automatic)"></button></div>
           <div class="cell"><label class="lbl" for="ip_addr">Static IPv4</label><input id="ip_addr" class="field" placeholder="192.168.1.50" inputmode="decimal"></div>
           <div class="cell"><label class="lbl" for="ip_mask">Netmask</label><input id="ip_mask" class="field" value="255.255.255.0" inputmode="decimal"></div>
           <div class="cell"><label class="lbl" for="ip_gw">Router Gateway</label><input id="ip_gw" class="field" placeholder="192.168.1.1" inputmode="decimal"></div>
@@ -749,12 +800,23 @@ __SVG_SPRITE__
       <!-- PASSWORD -->
       <section id="p_password" data-page="password" hidden>
         <h1 class="large">Admin Password</h1>
-        <p class="subhead">Sets the local root password, unlocks Fuss-Cam Cloud pairing, and automatically enables Dropbear SSH.</p>
+        <p class="subhead">Protects the Web UI, REST API, Dropbear SSH, Fuss-Cam Cloud, and optionally syncs RTSP &amp; ONVIF.</p>
         <div class="group" style="margin-top:14px">
+          <div class="cell">
+            <div class="grow">
+              <p class="lbl">Protection Status</p>
+              <p class="desc" id="auth_note">Open on local LAN — set a password to require login</p>
+            </div>
+            <span id="auth_pill" class="pill">Open</span>
+          </div>
+          <div class="cell"><label class="lbl" for="pw_user">Admin Username</label><input id="pw_user" class="field" maxlength="32" value="admin" placeholder="admin" autocapitalize="off" spellcheck="false"></div>
           <div class="cell"><label class="lbl" for="pw_new">New Password</label><input id="pw_new" class="field" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="Minimum 8 characters"></div>
           <div class="cell"><label class="lbl" for="pw_cfm">Confirm Password</label><input id="pw_cfm" class="field" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="Repeat password"></div>
+          <div class="cell"><div class="grow"><p class="lbl">Sync to RTSP &amp; ONVIF</p><p class="desc">Also updates RTSP, ONVIF, and streamer HTTP credentials to match</p></div><button class="sw on" id="sw_pw_sync" type="button" role="switch" aria-checked="true" aria-label="Sync credentials to RTSP and ONVIF"></button></div>
         </div>
-        <button class="btn" id="btn_pw_save" type="button">Set Admin Password</button>
+        <button class="btn" id="btn_pw_save" type="button">Set Password</button>
+        <button class="btn plain" id="btn_pw_clear" type="button" hidden>Remove Password</button>
+        <p class="foot">Applies to Web UI, REST API, Dropbear SSH (<code>root</code>), Fuss-Cam Cloud, and (when synced) RTSP &amp; ONVIF. Need separate RTSP or ONVIF credentials? Configure them in <a href="#camera">Camera &amp; Lighting</a>.</p>
       </section>
 
       <!-- SSH -->
@@ -762,7 +824,7 @@ __SVG_SPRITE__
         <h1 class="large">Remote Access (SSH)</h1>
         <p class="subhead">Dropbear SSH · Disabled at boot by default; auto-enabled when you set an Admin Password or toggle below.</p>
         <div class="group" style="margin-top:14px">
-          <div class="cell"><div class="grow"><p class="lbl">Enable Dropbear SSH</p><p class="desc" id="ssh_desc">TCP port 22 on local LAN · CLI: ssh-ctl status|on|off</p></div><button class="sw" id="ssh_en" type="button" role="switch" aria-checked="false"></button></div>
+          <div class="cell"><div class="grow"><p class="lbl">Enable Dropbear SSH</p><p class="desc" id="ssh_desc">TCP port 22 on local LAN · CLI: ssh-ctl status|on|off</p></div><button class="sw" id="ssh_en" type="button" role="switch" aria-checked="false" aria-label="Enable Dropbear SSH"></button></div>
           <div class="cell col">
             <label class="lbl" for="ssh_keys">Authorized Public Keys (Ed25519)</label>
             <textarea id="ssh_keys" class="codein" placeholder="ssh-ed25519 AAAA... user@host"></textarea>
@@ -830,7 +892,7 @@ __SVG_SPRITE__
             <div class="cell col">
               <p class="desc">Type <code>FLASH</code> to update application firmware (bootloader stays protected).</p>
               <div class="btnrow">
-                <input id="ota_flash_cfm" class="field left" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px" placeholder="Type FLASH">
+                <input id="ota_flash_cfm" class="field left" aria-label="Type FLASH to confirm OTA update" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px" placeholder="Type FLASH">
                 <button class="btn sm danger" id="btn_ota_flash" type="button">Flash Update (Keep Bootloader)</button>
               </div>
               <pre class="codebox" id="ota_log" hidden></pre>
@@ -876,12 +938,12 @@ __SVG_SPRITE__
               <p class="lbl">Flash from MicroSD or USB RAM Drive (Keep Bootloader)</p>
               <p class="desc">Disconnects USB storage, mounts SD / RAM drive, verifies header, and flashes <code>kernel</code> + <code>rootfs</code> (<strong>bootloader untouched</strong>). Type <code>FLASH</code> to confirm.</p>
               <div class="btnrow" style="width:100%">
-                <select id="usb_flash_img" class="field left" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px;max-width:none;text-align-last:left">
+                <select id="usb_flash_img" class="field left" aria-label="Select firmware image on microSD or USB RAM drive" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px;max-width:none;text-align-last:left">
                   <option value="auto">Auto-detect firmware on SD / RAM drive</option>
                 </select>
               </div>
               <div class="btnrow">
-                <input id="usb_flash_cfm" class="field left" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px" placeholder="Type FLASH">
+                <input id="usb_flash_cfm" class="field left" aria-label="Type FLASH to confirm USB or microSD flash" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px" placeholder="Type FLASH">
                 <button class="btn sm danger" id="btn_usb_flash" type="button">Mount &amp; Flash (Keep Bootloader)</button>
               </div>
             </div>
@@ -904,7 +966,7 @@ __SVG_SPRITE__
               <p class="lbl" style="color:var(--red)">Factory Reset</p>
               <p class="desc">Stops Fuss-Cam Cloud, wipes credentials &amp; config, and returns to Setup Mode. Type <code>RESET</code> to confirm.</p>
               <div class="btnrow">
-                <input id="reset_confirm" class="field left" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px" placeholder="Type RESET">
+                <input id="reset_confirm" class="field left" aria-label="Type RESET to confirm factory reset" style="border:1px solid var(--sep);border-radius:8px;padding:8px 10px" placeholder="Type RESET">
                 <button class="btn sm danger" id="btn_factory_reset" type="button">Factory Reset</button>
               </div>
             </div>
@@ -919,7 +981,7 @@ __SVG_SPRITE__
         <div class="btnrow" style="margin-top:12px">
           <button class="btn sm" id="btn_probe" type="button">Refresh Hardware Probe</button>
           <a class="btn sm sec" href="/docs">Open Interactive API Docs</a>
-          <a class="btn sm sec" href="/openapi.json" target="_blank">openapi.json</a>
+          <a class="btn sm sec" href="/openapi.json" target="_blank" rel="noopener noreferrer">openapi.json</a>
         </div>
         <section style="margin-top:14px">
           <h2 class="hdr">Hardware Pin &amp; Driver Probe</h2>
@@ -947,6 +1009,22 @@ __SVG_SPRITE__
   "use strict";
   __UNIFIED_TZ_JS__
   const $ = (id) => document.getElementById(id);
+  const BASE = (function(){
+    const p = location.pathname || "/";
+    const m = p.match(/^(\/proxy\/[^\/]+)/);
+    return m ? m[1] : "";
+  })();
+  function appUrl(path){
+    const s = String(path || "/");
+    if(/^https?:\/\//i.test(s) || (BASE && s.startsWith(BASE + "/"))) return s;
+    return BASE + (s.startsWith("/") ? s : ("/" + s));
+  }
+  if(BASE){
+    document.querySelectorAll('a[href^="/"]').forEach((a) => {
+      const h = a.getAttribute("href");
+      if(h && !h.startsWith(BASE + "/")) a.setAttribute("href", appUrl(h));
+    });
+  }
   const TITLES = {
     live:"Live View & Bulb", settings:"Settings", camera:"Camera & Lighting",
     fusscam:"Fuss-Cam Cloud", wifi:"Wi-Fi", ip:"IP Address & DNS",
@@ -956,6 +1034,13 @@ __SVG_SPRITE__
   let toastTimer = null;
   let sMode = "sd";
   let sirenOn = false;
+  let sirenTimer = null;
+  let authLocked = false;
+  let cameraIp = "";
+  let streamResLabel = "1080p HD";
+  let sshKeysDirty = false;
+  let otaPollTimer = null;
+  let wifiPollTimer = null;
 
   function toast(msg){
     const el = $("toast");
@@ -965,9 +1050,36 @@ __SVG_SPRITE__
     toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
   }
 
+  function handle401(){
+    if(authLocked) return;
+    authLocked = true;
+    stopTalk(true);
+    stopLiveStream();
+    stopAiLivePoll();
+    if(otaPollTimer){ clearInterval(otaPollTimer); otaPollTimer = null; }
+    if(wifiPollTimer){ clearInterval(wifiPollTimer); wifiPollTimer = null; }
+    const b = $("auth_banner");
+    if(b) b.hidden = false;
+    toast("Sign-in required — click Sign In to reload");
+  }
+  if($("btn_auth_reload")) $("btn_auth_reload").onclick = () => location.reload();
+
+  async function waitUhttpdAndReload(){
+    await new Promise((r) => setTimeout(r, 1500));
+    for(let i = 0; i < 10; i++){
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        await fetch(appUrl("/api/status"), { cache: "no-store" });
+        break;
+      } catch(_) {}
+    }
+    location.reload();
+  }
+
   async function apiGet(path){
     try {
-      const r = await fetch(path, { headers: { "Accept": "application/json" } });
+      const r = await fetch(appUrl(path), { headers: { "Accept": "application/json" }, cache: "no-store" });
+      if(r.status === 401) handle401();
       let data = {};
       try { data = await r.json(); } catch(_) {}
       return { ok: r.ok, status: r.status, data };
@@ -979,7 +1091,7 @@ __SVG_SPRITE__
   async function apiPost(path, params){
     const body = new URLSearchParams(params || {}).toString();
     try {
-      const r = await fetch(path, {
+      const r = await fetch(appUrl(path), {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -989,6 +1101,7 @@ __SVG_SPRITE__
         },
         body
       });
+      if(r.status === 401) handle401();
       let data = {};
       try { data = await r.json(); } catch(_) {}
       return { ok: r.ok, status: r.status, data };
@@ -1050,10 +1163,18 @@ __SVG_SPRITE__
       const r = a.getAttribute("data-route");
       const active = (r === h) || (r === "settings" && ["camera","fusscam","wifi","ip","time","password","ssh"].includes(h));
       a.classList.toggle("active", active);
+      if(active) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
     });
     $("top_title").textContent = TITLES[h] || "Wyze Bulb Cam";
+    if(h !== "system" && otaPollTimer){ clearInterval(otaPollTimer); otaPollTimer = null; }
+    if(h !== "wifi" && wifiPollTimer){ clearInterval(wifiPollTimer); wifiPollTimer = null; }
     if(h === "wifi") refreshWifi();
-    if(h === "camera" || h === "ip"){ refreshConfig(); if(h === "camera") refreshStreamConfig(); }
+    if(h === "camera" || h === "ip"){
+      refreshConfig();
+      if(h === "camera"){ refreshStreamConfig(); refreshRtsp(); refreshOnvif(); }
+    }
+    if(h === "password") refreshAuth();
     if(h === "time") refreshTime();
     if(h === "debug") refreshDebug();
     if(h === "fusscam") refreshFusscam();
@@ -1103,26 +1224,48 @@ __SVG_SPRITE__
 
   function boxAt(u8, off){
     if(off + 8 > u8.length) return null;
-    const size = ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
-    if(size < 8 || off + size > u8.length) return null;
-    return {
-      type: String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]),
-      size
-    };
+    let size = ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+    const type = String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]);
+    if(size === 1){
+      if(off + 16 > u8.length) return null;
+      const hi = ((u8[off + 8] << 24) | (u8[off + 9] << 16) | (u8[off + 10] << 8) | u8[off + 11]) >>> 0;
+      const lo = ((u8[off + 12] << 24) | (u8[off + 13] << 16) | (u8[off + 14] << 8) | u8[off + 15]) >>> 0;
+      size = hi * 4294967296 + lo;
+      if(size < 16) return { invalid: true };
+      if(off + size > u8.length) return null;
+      return { type, size };
+    }
+    if(size < 8) return { invalid: true };
+    if(off + size > u8.length) return null;
+    return { type, size };
   }
 
   function codecFromInit(u8){
     let vcodec = "avc1.42e01f";
+    let codecLabel = "H.264";
     let hasAudio = false;
     for(let i = 0; i + 8 < u8.length; i++){
       if(u8[i] === 0x61 && u8[i + 1] === 0x76 && u8[i + 2] === 0x63 && u8[i + 3] === 0x43){
         vcodec = "avc1." + hex2(u8[i + 5]) + hex2(u8[i + 6]) + hex2(u8[i + 7]);
+        codecLabel = "H.264";
+      } else if(u8[i] === 0x68 && u8[i + 1] === 0x76 && u8[i + 2] === 0x63 && u8[i + 3] === 0x43){
+        codecLabel = "H.265";
+        if(i + 17 < u8.length){
+          const profByte = u8[i + 5];
+          const profIdc = profByte & 0x1f;
+          const tier = (profByte & 0x20) ? "H" : "L";
+          const level = u8[i + 16];
+          vcodec = "hvc1." + (profIdc || 1) + ".6." + tier + (level || 93) + ".B0";
+        } else {
+          vcodec = "hvc1.1.6.L93.B0";
+        }
       } else if(u8[i] === 0x6d && u8[i + 1] === 0x70 && u8[i + 2] === 0x34 && u8[i + 3] === 0x61){
         hasAudio = true;
       }
     }
     return {
       vcodec,
+      codecLabel,
       hasAudio,
       mime: hasAudio ? ('video/mp4; codecs="' + vcodec + ', mp4a.40.2"') : ('video/mp4; codecs="' + vcodec + '"')
     };
@@ -1168,13 +1311,13 @@ __SVG_SPRITE__
     const img = $("live_img");
     if(img){
       img.onerror = null;
-      img.removeAttribute("src");
+      img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
       img.hidden = true;
     }
   }
 
   function startMjpegFallback(mode, sess){
-    if(sess !== liveSession) return;
+    if(sess !== liveSession || authLocked) return;
     const vid = $("live_video");
     const img = $("live_img");
     if(vid) vid.hidden = true;
@@ -1182,29 +1325,30 @@ __SVG_SPRITE__
     img.hidden = false;
     setLiveBadge("live", "MJPEG · " + (mode === "hd" ? "720p" : "360p"));
     img.onerror = () => {
-      if(sess !== liveSession) return;
+      if(sess !== liveSession || authLocked) return;
       setLiveBadge("warn", "Reconnecting…");
       liveRetryTimer = setTimeout(() => { if(sess === liveSession) startLiveStream(); }, 2000);
     };
-    img.src = "/api/stream.mjpg?stream=" + encodeURIComponent(mode) + "&t=" + Date.now();
+    img.src = appUrl("/api/stream.mjpg?stream=" + encodeURIComponent(mode) + "&t=" + Date.now());
   }
 
   function scheduleLiveReconnect(sess, msg){
-    if(sess !== liveSession) return;
+    if(sess !== liveSession || authLocked) return;
     const liveSec = $("p_live");
     if(!liveSec || liveSec.hidden || document.visibilityState === "hidden") return;
-    setLiveBadge("warn", msg || "Reconnecting H.264…");
+    setLiveBadge("warn", msg || "Reconnecting…");
     if(liveRetryTimer) clearTimeout(liveRetryTimer);
     liveRetryTimer = setTimeout(() => { if(sess === liveSession) startLiveStream(); }, 1500);
   }
 
   function startLiveStream(){
     stopLiveStream();
+    if(authLocked) return;
     const liveSec = $("p_live");
     if(!liveSec || liveSec.hidden || document.visibilityState === "hidden") return;
     const mode = sMode;
     const dl = $("bsnap");
-    if(dl) dl.href = "/api/snapshot.jpg?stream=" + encodeURIComponent(mode);
+    if(dl) dl.href = appUrl("/api/snapshot.jpg?stream=" + encodeURIComponent(mode));
     const sess = liveSession;
     const vid = $("live_video");
     const img = $("live_img");
@@ -1217,7 +1361,7 @@ __SVG_SPRITE__
     vid.hidden = false;
     vid.playsInline = true;
     if(window.ManagedMediaSource) vid.disableRemotePlayback = true;
-    setLiveBadge("warn", "Connecting H.264 " + (mode === "hd" ? "1080p" : "360p") + "…");
+    setLiveBadge("warn", "Connecting " + (mode === "hd" ? streamResLabel : "360p") + "…");
 
     const ms = new MSE();
     liveMs = ms;
@@ -1299,44 +1443,74 @@ __SVG_SPRITE__
     };
 
     const pump = async () => {
-      while(sess === liveSession){
-        if(!queue.length){
-          if(closed) return;
-          await new Promise((r) => { livePumpWake = r; });
-          continue;
-        }
-        const seg = queue.shift();
-        queuedBytes -= seg.length;
-        const sb = liveSb;
-        if(sess !== liveSession || !sb || !liveMs || liveMs.readyState !== "open") return;
-        while(sb.updating){ await waitSbIdle(sb); if(sess !== liveSession) return; }
-        try {
-          sb.appendBuffer(seg);
-          await waitSbIdle(sb);
-        } catch(err){
-          if(err && err.name === "QuotaExceededError"){
-            await trimAndChase();
+      try {
+        while(sess === liveSession){
+          if(!queue.length){
+            if(closed) return;
+            await new Promise((r) => { livePumpWake = r; });
             continue;
           }
-          scheduleLiveReconnect(sess, "Stream reset…");
-          return;
+          const seg = queue.shift();
+          queuedBytes -= seg.length;
+          const sb = liveSb;
+          if(sess !== liveSession || !sb || !liveMs || liveMs.readyState !== "open"){
+            if(sess === liveSession && !closed){
+              try { abort.abort(); } catch(_) {}
+              scheduleLiveReconnect(sess, "Stream reset…");
+            }
+            return;
+          }
+          while(sb.updating){ await waitSbIdle(sb); if(sess !== liveSession) return; }
+          try {
+            sb.appendBuffer(seg);
+            await waitSbIdle(sb);
+          } catch(err){
+            if(err && err.name === "QuotaExceededError"){
+              // Aggressive trim on low-quota iOS Safari / mobile MSE
+              if(sb.buffered.length > 0){
+                const bS = sb.buffered.start(0);
+                const bE = sb.buffered.end(sb.buffered.length - 1);
+                const cut = Math.max(bS + 0.5, bE - 1.5);
+                if(cut > bS){
+                  try { sb.remove(bS, cut); await waitSbIdle(sb); } catch(_) {}
+                }
+              }
+              try {
+                sb.appendBuffer(seg);
+                await waitSbIdle(sb);
+                continue;
+              } catch(_) {}
+            }
+            try { abort.abort(); } catch(_) {}
+            scheduleLiveReconnect(sess, "Stream reset…");
+            return;
+          }
+          if(sess !== liveSession) return;
+          await trimAndChase();
         }
-        if(sess !== liveSession) return;
-        await trimAndChase();
+      } catch(_) {
+        if(sess === liveSession){
+          try { abort.abort(); } catch(_) {}
+          scheduleLiveReconnect(sess, "Stream reset…");
+        }
       }
     };
 
     let resp;
     try {
-      resp = await fetch("/api/stream.mp4?stream=" + encodeURIComponent(mode), {
+      resp = await fetch(appUrl("/api/stream.mp4?stream=" + encodeURIComponent(mode)), {
         signal: abort.signal,
         cache: "no-store"
       });
     } catch(_) {
-      scheduleLiveReconnect(sess, "Reconnecting H.264…");
+      scheduleLiveReconnect(sess, "Reconnecting…");
       return;
     }
     if(sess !== liveSession) return;
+    if(resp.status === 401){
+      handle401();
+      return;
+    }
     if(!resp.ok || !resp.body){
       scheduleLiveReconnect(sess, "Stream offline (" + resp.status + ")");
       return;
@@ -1345,15 +1519,19 @@ __SVG_SPRITE__
     const reader = resp.body.getReader();
     let buf = new Uint8Array(0);
     let initDone = false;
+    const MAX_BUF_BYTES = 4 * 1024 * 1024;
 
     const drainMediaBoxes = () => {
       let off = 0;
       while(true){
         const b = boxAt(buf, off);
         if(!b) break;
+        if(b.invalid) throw new Error("invalid_mp4_box");
         if(b.type === "moof"){
           const mdat = boxAt(buf, off + b.size);
-          if(!mdat || mdat.type !== "mdat") break;
+          if(!mdat) break;
+          if(mdat.invalid) throw new Error("invalid_mdat_box");
+          if(mdat.type !== "mdat") break;
           const end = off + b.size + mdat.size;
           enqueue(buf.subarray(off, end).slice());
           off = end;
@@ -1362,6 +1540,7 @@ __SVG_SPRITE__
         }
       }
       if(off > 0) buf = buf.slice(off);
+      if(buf.length > MAX_BUF_BYTES) throw new Error("mp4_buf_overflow");
     };
 
     try {
@@ -1369,16 +1548,18 @@ __SVG_SPRITE__
         const { done, value } = await reader.read();
         if(sess !== liveSession) return;
         if(done){
-          scheduleLiveReconnect(sess, "Waiting for H.264…");
+          scheduleLiveReconnect(sess, "Waiting for stream…");
           return;
         }
         buf = concatU8(buf, value);
-        let off = 0, ftypEnd = -1, moovEnd = -1;
+        if(buf.length > MAX_BUF_BYTES) throw new Error("init_buf_overflow");
+        let off = 0, sawFtyp = false, moovEnd = -1;
         while(true){
           const b = boxAt(buf, off);
           if(!b) break;
-          if(b.type === "ftyp") ftypEnd = off + b.size;
-          else if(b.type === "moov" && ftypEnd >= 0 && off === ftypEnd) moovEnd = off + b.size;
+          if(b.invalid) throw new Error("invalid_init_box");
+          if(b.type === "ftyp") sawFtyp = true;
+          else if(b.type === "moov" && sawFtyp){ moovEnd = off + b.size; break; }
           off += b.size;
         }
         if(moovEnd > 0){
@@ -1402,8 +1583,8 @@ __SVG_SPRITE__
           buf = buf.slice(moovEnd);
           drainMediaBoxes();
           initDone = true;
-          setLiveBadge("live", "H.264 · " + (mode === "hd" ? "1080p HD" : "360p"));
-          pump().catch(() => scheduleLiveReconnect(sess, "Reconnecting H.264…"));
+          setLiveBadge("live", info.codecLabel + " · " + (mode === "hd" ? streamResLabel : "360p"));
+          pump().catch(() => { try { abort.abort(); } catch(_) {} scheduleLiveReconnect(sess, "Reconnecting…"); });
         }
       }
 
@@ -1418,7 +1599,7 @@ __SVG_SPRITE__
       wake();
       scheduleLiveReconnect(sess, "Stream ended, reconnecting…");
     } catch(_) {
-      if(sess === liveSession) scheduleLiveReconnect(sess, "Reconnecting H.264…");
+      if(sess === liveSession) scheduleLiveReconnect(sess, "Reconnecting…");
     }
   }
 
@@ -1445,6 +1626,9 @@ __SVG_SPRITE__
 
   // Two-Way Speaking (browser mic -> 16 kHz mono Int16LE PCM -> POST /api/talk -> speaker PA GPIO 63)
   let talkActive = false;
+  let talkStarting = false;
+  let talkSession = 0;
+  let talkAbort = null;
   let talkStream = null;
   let talkCtx = null;
   let talkSrc = null;
@@ -1484,13 +1668,15 @@ __SVG_SPRITE__
   async function pumpTalkQueue(){
     if(talkSending) return;
     talkSending = true;
+    const mySess = talkSession;
     try {
-      while(talkActive && talkQueue.length){
+      while(talkActive && mySess === talkSession && talkQueue.length){
         const chunk = talkQueue.shift();
         const app = talkFirstChunk ? "0" : "1";
         talkFirstChunk = false;
-        const r = await fetch("/api/talk?rate=16000&append=" + app, {
+        const r = await fetch(appUrl("/api/talk?rate=16000&append=" + app), {
           method: "POST",
+          signal: talkAbort ? talkAbort.signal : undefined,
           headers: {
             "Content-Type": "application/octet-stream",
             "X-CCTV-Request": "1",
@@ -1498,22 +1684,26 @@ __SVG_SPRITE__
           },
           body: chunk
         });
-        if(!r.ok && talkActive){
+        if(r.status === 401){ handle401(); return; }
+        if(!r.ok && talkActive && mySess === talkSession){
           toast("Speaker busy (" + r.status + ")");
         }
       }
     } catch(_) {
     } finally {
       talkSending = false;
-      if(talkActive && talkQueue.length) pumpTalkQueue();
+      if(talkActive && mySess === talkSession && talkQueue.length) pumpTalkQueue();
     }
   }
 
   function stopTalk(silent){
     const wasActive = talkActive;
+    talkSession++;
+    talkStarting = false;
     talkActive = false;
     talkPcmBuf = [];
     talkQueue = [];
+    if(talkAbort){ try { talkAbort.abort(); } catch(_) {} talkAbort = null; }
     if(talkProc){ try { talkProc.disconnect(); } catch(_) {} talkProc.onaudioprocess = null; talkProc = null; }
     if(talkSrc){ try { talkSrc.disconnect(); } catch(_) {} talkSrc = null; }
     if(talkMuteGain){ try { talkMuteGain.disconnect(); } catch(_) {} talkMuteGain = null; }
@@ -1530,7 +1720,7 @@ __SVG_SPRITE__
         $("bmute").textContent = vid.muted ? "Unmute" : "Mute";
         $("bmute").setAttribute("aria-pressed", vid.muted ? "true" : "false");
       }
-      fetch("/api/talk?action=stop", {
+      fetch(appUrl("/api/talk?action=stop"), {
         method: "POST",
         headers: { "X-CCTV-Request": "1", "X-API-Key": "cctv-csrf-1" },
         keepalive: true
@@ -1540,85 +1730,111 @@ __SVG_SPRITE__
   }
 
   async function startTalk(){
-    if(talkActive){ stopTalk(); return; }
+    if(talkActive || talkStarting){ stopTalk(); return; }
     const httpsBanner = $("talk_https_banner");
     const httpsLink = $("talk_https_link");
     if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
       if(httpsBanner && httpsLink){
-        httpsLink.href = "https://" + location.hostname + (location.port && location.port !== "80" ? (":" + location.port) : "") + "/#live";
+        httpsLink.href = "https://" + location.hostname + (location.port && location.port !== "80" ? (":" + location.port) : "") + (location.pathname || "/") + "#live";
         httpsBanner.hidden = false;
       }
       toast("Microphone requires HTTPS — switch to HTTPS to talk");
       return;
     }
     if(httpsBanner) httpsBanner.hidden = true;
+    talkStarting = true;
+    const mySess = ++talkSession;
     const st = await apiGet("/api/talk");
+    if(mySess !== talkSession){ talkStarting = false; return; }
     if(!st.ok || !st.data || !st.data.ready){
+      talkStarting = false;
       toast("Camera speaker not ready yet");
       return;
     }
+    let stream = null;
     try {
-      talkStream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false
       });
     } catch(err){
+      talkStarting = false;
       toast("Mic permission denied");
+      return;
+    }
+    if(mySess !== talkSession){
+      try { stream.getTracks().forEach((t) => t.stop()); } catch(_) {}
+      talkStarting = false;
       return;
     }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if(!AudioCtx){
-      stopTalk(true);
+      try { stream.getTracks().forEach((t) => t.stop()); } catch(_) {}
+      talkStarting = false;
       toast("Web Audio API not supported in this browser");
       return;
     }
-    const vid = $("live_video");
-    talkPrevMuted = vid ? vid.muted : true;
-    if(vid){
-      vid.muted = true;
-      $("bmute").textContent = "Unmute";
-      $("bmute").setAttribute("aria-pressed", "true");
-    }
-    talkActive = true;
-    talkFirstChunk = true;
-    talkPcmBuf = [];
-    talkQueue = [];
-    setTalkBtn(true);
-
-    talkCtx = new AudioCtx();
-    if(talkCtx.state === "suspended") await talkCtx.resume().catch(() => {});
-    talkSrc = talkCtx.createMediaStreamSource(talkStream);
-    talkProc = talkCtx.createScriptProcessor(4096, 1, 1);
-    talkMuteGain = talkCtx.createGain();
-    talkMuteGain.gain.value = 0;
-    const CHUNK_SAMPLES = 4000; // 250 ms @ 16 kHz = 8000 bytes
-    talkProc.onaudioprocess = (ev) => {
-      if(!talkActive) return;
-      const inBuf = ev.inputBuffer.getChannelData(0);
-      const s16 = resampleTo16kInt16(inBuf, talkCtx.sampleRate || 48000);
-      for(let i = 0; i < s16.length; i++) talkPcmBuf.push(s16[i]);
-      while(talkPcmBuf.length >= CHUNK_SAMPLES){
-        const slice = new Int16Array(talkPcmBuf.splice(0, CHUNK_SAMPLES));
-        const u8 = new Uint8Array(slice.buffer);
-        if(talkQueue.length >= 2) talkQueue.shift();
-        talkQueue.push(u8);
-        pumpTalkQueue();
+    talkStream = stream;
+    try {
+      try { talkCtx = new AudioCtx({ sampleRate: 16000 }); } catch(_) { talkCtx = new AudioCtx(); }
+      if(talkCtx.state === "suspended") await talkCtx.resume().catch(() => {});
+      if(mySess !== talkSession){ stopTalk(true); return; }
+      const vid = $("live_video");
+      talkPrevMuted = vid ? vid.muted : true;
+      if(vid){
+        vid.muted = true;
+        $("bmute").textContent = "Unmute";
+        $("bmute").setAttribute("aria-pressed", "true");
       }
-    };
-    talkSrc.connect(talkProc);
-    talkProc.connect(talkMuteGain);
-    talkMuteGain.connect(talkCtx.destination);
-    toast("Two-way talk active — speak now");
+      talkAbort = new AbortController();
+      talkStarting = false;
+      talkActive = true;
+      talkFirstChunk = true;
+      talkPcmBuf = [];
+      talkQueue = [];
+      setTalkBtn(true);
+
+      talkSrc = talkCtx.createMediaStreamSource(talkStream);
+      talkProc = talkCtx.createScriptProcessor(4096, 1, 1);
+      talkMuteGain = talkCtx.createGain();
+      talkMuteGain.gain.value = 0;
+      const CHUNK_SAMPLES = 4000; // 250 ms @ 16 kHz = 8000 bytes
+      talkProc.onaudioprocess = (ev) => {
+        if(!talkActive || mySess !== talkSession) return;
+        const inBuf = ev.inputBuffer.getChannelData(0);
+        const s16 = resampleTo16kInt16(inBuf, talkCtx.sampleRate || 48000);
+        for(let i = 0; i < s16.length; i++) talkPcmBuf.push(s16[i]);
+        while(talkPcmBuf.length >= CHUNK_SAMPLES){
+          const slice = new Int16Array(talkPcmBuf.splice(0, CHUNK_SAMPLES));
+          const u8 = new Uint8Array(slice.buffer);
+          if(talkQueue.length >= 2) talkQueue.shift();
+          talkQueue.push(u8);
+          pumpTalkQueue();
+        }
+      };
+      talkSrc.connect(talkProc);
+      talkProc.connect(talkMuteGain);
+      talkMuteGain.connect(talkCtx.destination);
+      toast("Two-way talk active — speak now");
+    } catch(_) {
+      stopTalk(true);
+      toast("Audio initialization failed");
+    }
   }
 
   document.addEventListener("visibilitychange", () => {
     if(document.visibilityState === "visible"){
-      if(curPage === "live"){ startLiveStream(); startAiLivePoll(); }
+      if(curPage === "live" && !authLocked){ startLiveStream(); startAiLivePoll(); }
     } else {
       stopTalk(true); stopLiveStream(); stopAiLivePoll();
     }
   });
-  window.addEventListener("pagehide", () => { stopTalk(true); stopLiveStream(); stopAiLivePoll(); });
+  window.addEventListener("pagehide", () => {
+    stopTalk(true); stopLiveStream(); stopAiLivePoll();
+    if(otaPollTimer){ clearInterval(otaPollTimer); otaPollTimer = null; }
+    if(wifiPollTimer){ clearInterval(wifiPollTimer); wifiPollTimer = null; }
+    if(sirenTimer){ clearTimeout(sirenTimer); sirenTimer = null; }
+  });
 
   function applyHwState(hw){
     if(!hw) return;
@@ -1629,7 +1845,10 @@ __SVG_SPRITE__
     if(hw.backend) $("cfg_backend").value = hw.backend;
     if(hw.pwm_channel !== undefined) $("cfg_pwm_ch").value = String(hw.pwm_channel);
     if(hw.enable_gpio !== undefined) $("cfg_en_gpio").value = String(hw.enable_gpio);
-    $("bulb_desc").textContent = "Backend: " + (hw.backend || "pwm").toUpperCase() + " · PWM ch " + (hw.pwm_channel ?? 1) + " · GPIO " + (hw.enable_gpio ?? 79);
+    const _ch = hw.pwm_channel ?? 7;
+    const _pg = hw.pwm_gpio ?? 48;
+    const _eg = hw.enable_gpio ?? -1;
+    $("bulb_desc").textContent = "Backend: " + (hw.backend || "pwm").toUpperCase() + " · PWM ch " + _ch + " (GPIO " + _pg + ")" + (_eg >= 0 ? " · En GPIO " + _eg : "");
     if(hw.ir_mode) setSeg("seg_ir", "data-ir", hw.ir_mode);
     if(hw.front_led) setSeg("seg_led", "data-led", hw.front_led);
     sirenOn = !!hw.siren;
@@ -1645,6 +1864,7 @@ __SVG_SPRITE__
       $("side_name").textContent = name;
       $("cfg_name").value = name;
       if(d.osd_label !== undefined) $("cfg_osd").value = d.osd_label;
+      if(d.osd_enabled !== undefined) setSwitch($("cfg_osd_en"), !!d.osd_enabled);
       setSwitch($("cfg_hflip"), !!d.hflip);
       setSwitch($("cfg_vflip"), !!d.vflip);
       if(d.firmware) $("sys_fw").textContent = d.firmware;
@@ -1655,10 +1875,18 @@ __SVG_SPRITE__
       const txt = $("status_txt");
       pill.className = "pill ok";
       txt.textContent = d.fusslink_enabled ? "Fuss-Cam Cloud" : "Air-Gapped LAN";
-      const host = location.hostname || "camera-ip";
-      $("rtsp_urls").textContent = "rtsp://" + host + ":554/ch0  (1920x1080 H.264)\n"
-        + "rtsp://" + host + ":554/ch1  (640x360 H.264)\n"
-        + "http://" + host + "/onvif/device_service";
+      if(d.ip) cameraIp = d.ip;
+      const host = cameraIp || location.hostname || "camera-ip";
+      rtspState = Object.assign({}, rtspState, {
+        username: d.rtsp_user || rtspState.username,
+        port: Number(d.rtsp_port || rtspState.port || 554),
+        auth_required: !!d.rtsp_auth_required,
+        ch0_path: d.rtsp_ch0 || rtspState.ch0_path || "ch0",
+        ch1_path: d.rtsp_ch1 || rtspState.ch1_path || "ch1"
+      });
+      onvifState.enabled = d.onvif_enabled !== false;
+      renderStreamUrls(host);
+      applyAuthState({ auth_enabled: !!d.auth_enabled, username: d.admin_user || "admin" });
     }
     if(hw.ok) applyHwState(hw.data);
     if(ota.ok && ota.data) applyOtaState(ota.data);
@@ -1666,6 +1894,7 @@ __SVG_SPRITE__
     refreshAiEvents();
     refreshUsbStorage();
     refreshConsoleAuth();
+    refreshStreamConfig();
   }
 
   let aiEnabledState = false;
@@ -1749,35 +1978,41 @@ __SVG_SPRITE__
     if(!aiOverlayVisible || !aiLastDets.length) return;
     syncAiOverlayRect();
     const ns = "http://www.w3.org/2000/svg";
-    const colors = { person: "#30D158", vehicle: "#0A84FF", cat: "#FF9F0A", dog: "#BF5AF2" };
-    const fills = {
+    const colors = Object.assign(Object.create(null), { person: "#30D158", vehicle: "#0A84FF", cat: "#FF9F0A", dog: "#BF5AF2" });
+    const fills = Object.assign(Object.create(null), {
       person: "rgba(48,209,88,0.12)",
       vehicle: "rgba(10,132,255,0.12)",
       cat: "rgba(255,159,10,0.12)",
       dog: "rgba(191,90,242,0.12)"
-    };
+    });
+    const textCols = Object.assign(Object.create(null), { person: "#000000", vehicle: "#FFFFFF", cat: "#000000", dog: "#FFFFFF" });
     aiLastDets.slice(0, 12).forEach((d) => {
       const b = d.box;
       if(!Array.isArray(b) || b.length < 4) return;
-      const x1 = Math.max(0, Math.min(1, Number(b[0]) || 0)) * aiVbW;
-      const y1 = Math.max(0, Math.min(1, Number(b[1]) || 0)) * aiVbH;
-      const x2 = Math.max(0, Math.min(1, Number(b[2]) || 0)) * aiVbW;
-      const y2 = Math.max(0, Math.min(1, Number(b[3]) || 0)) * aiVbH;
+      const rx1 = Math.max(0, Math.min(1, Number(b[0]) || 0)) * aiVbW;
+      const ry1 = Math.max(0, Math.min(1, Number(b[1]) || 0)) * aiVbH;
+      const rx2 = Math.max(0, Math.min(1, Number(b[2]) || 0)) * aiVbW;
+      const ry2 = Math.max(0, Math.min(1, Number(b[3]) || 0)) * aiVbH;
+      const x1 = Math.min(rx1, rx2);
+      const y1 = Math.min(ry1, ry2);
+      const x2 = Math.max(rx1, rx2);
+      const y2 = Math.max(ry1, ry2);
       const w = Math.max(12, x2 - x1);
       const h = Math.max(12, y2 - y1);
-      const col = colors[d.class] || "#30D158";
+      const cls = String(d.class || "");
+      const col = colors[cls] || "#30D158";
       const rect = document.createElementNS(ns, "rect");
       rect.setAttribute("x", x1.toFixed(1));
       rect.setAttribute("y", y1.toFixed(1));
       rect.setAttribute("width", w.toFixed(1));
       rect.setAttribute("height", h.toFixed(1));
-      rect.setAttribute("fill", fills[d.class] || "rgba(48,209,88,0.12)");
+      rect.setAttribute("fill", fills[cls] || "rgba(48,209,88,0.12)");
       rect.setAttribute("stroke", col);
       rect.setAttribute("stroke-width", "4");
       rect.setAttribute("rx", "12");
       svg.appendChild(rect);
 
-      const lbl = (d.class || "obj") + " " + Math.round((Number(d.conf) || 0) * 100) + "%";
+      const lbl = (cls || "obj") + " " + Math.round((Number(d.conf) || 0) * 100) + "%";
       const pillW = Math.max(118, lbl.length * 14 + 20);
       const pillH = 32;
       const lx = Math.max(4, Math.min(aiVbW - pillW - 4, x1));
@@ -1794,7 +2029,7 @@ __SVG_SPRITE__
       const txt = document.createElementNS(ns, "text");
       txt.setAttribute("x", (lx + 10).toFixed(1));
       txt.setAttribute("y", (ly + 23).toFixed(1));
-      txt.setAttribute("fill", "#000000");
+      txt.setAttribute("fill", textCols[cls] || "#000000");
       txt.setAttribute("font-size", "22");
       txt.setAttribute("font-weight", "700");
       txt.setAttribute("font-family", "-apple-system,BlinkMacSystemFont,system-ui,sans-serif");
@@ -1849,26 +2084,33 @@ __SVG_SPRITE__
 
   function stopAiLivePoll(){
     aiLiveSession++;
+    aiLastSeq = -1;
     if(aiLiveTimer){ clearTimeout(aiLiveTimer); aiLiveTimer = null; }
     if(aiLiveAbort){ try { aiLiveAbort.abort(); } catch(_) {} aiLiveAbort = null; }
   }
 
   function startAiLivePoll(){
-    if(curPage !== "live" || document.hidden) return;
+    if(authLocked || curPage !== "live" || document.hidden) return;
+    if(!aiOverlayVisible || (!aiEnabledState && Date.now() >= aiManualHoldUntil)){
+      stopAiLivePoll();
+      return;
+    }
     stopAiLivePoll();
     const sess = aiLiveSession;
     const tick = async () => {
-      if(sess !== aiLiveSession || curPage !== "live" || document.hidden) return;
+      if(authLocked || sess !== aiLiveSession || curPage !== "live" || document.hidden) return;
+      if(!aiOverlayVisible || (!aiEnabledState && Date.now() >= aiManualHoldUntil)) return;
       const ac = new AbortController();
       aiLiveAbort = ac;
       let delayMs = 250;
       try {
-        const resp = await fetch("/api/ai/live", {
+        const resp = await fetch(appUrl("/api/ai/live"), {
           signal: ac.signal,
           cache: "no-store",
           headers: { "Accept": "application/json" }
         });
         if(sess !== aiLiveSession) return;
+        if(resp.status === 401){ handle401(); return; }
         if(resp.ok){
           const d = await resp.json();
           if(sess !== aiLiveSession) return;
@@ -1884,12 +2126,12 @@ __SVG_SPRITE__
           if(!aiEnabledState && !nowHold){
             renderAiOverlay([]);
             updateAiStageBadge(false, null);
-            delayMs = 1500;
+            return;
           } else if(stale && !nowHold){
             renderAiDetections({ inference_ms: last ? last.inference_ms : 0, detections: [] });
             updateAiStageBadge(!!d.running, { inference_ms: last ? last.inference_ms : 0, detections: [] });
           } else {
-            if(seq !== aiLastSeq || nowHold){
+            if(seq !== aiLastSeq){
               aiLastSeq = seq;
               renderAiDetections(last, nowHold);
               const pill = $("ai_pill");
@@ -1908,8 +2150,10 @@ __SVG_SPRITE__
       } catch(_) {
         if(sess !== aiLiveSession) return;
         delayMs = 1000;
+      } finally {
+        if(aiLiveAbort === ac) aiLiveAbort = null;
       }
-      if(sess === aiLiveSession && curPage === "live" && !document.hidden){
+      if(!authLocked && sess === aiLiveSession && curPage === "live" && !document.hidden && aiOverlayVisible && (aiEnabledState || Date.now() < aiManualHoldUntil)){
         aiLiveTimer = setTimeout(tick, delayMs);
       }
     };
@@ -1974,8 +2218,10 @@ __SVG_SPRITE__
     if(d.last && d.last.seq !== undefined) aiLastSeq = Number(d.last.seq || 0);
     renderAiDetections(d.last, Date.now() < aiManualHoldUntil);
     updateAiStageBadge(!!d.running, d.last);
-    if(curPage === "live" && !document.hidden && d.enabled && d.model_installed && !aiLiveTimer && !aiLiveAbort){
+    if(curPage === "live" && !document.hidden && aiOverlayVisible && d.enabled && d.model_installed && !aiLiveTimer && !aiLiveAbort){
       startAiLivePoll();
+    } else if(!d.enabled && Date.now() >= aiManualHoldUntil){
+      stopAiLivePoll();
     }
   }
 
@@ -1998,12 +2244,13 @@ __SVG_SPRITE__
     }
     evs.slice(0, 12).forEach((ev) => {
       const card = document.createElement("a");
-      card.href = "/api/ai/event.jpg?id=" + encodeURIComponent(ev.id || "");
+      card.href = appUrl("/api/ai/event.jpg?id=" + encodeURIComponent(ev.id || ""));
       card.target = "_blank";
+      card.rel = "noopener noreferrer";
       card.style.cssText = "flex:0 0 120px;display:flex;flex-direction:column;gap:4px;text-decoration:none;color:inherit;background:var(--bg);border-radius:10px;padding:6px;border:1px solid var(--sep)";
       if(ev.has_snapshot){
         const img = document.createElement("img");
-        img.src = "/api/ai/event.jpg?id=" + encodeURIComponent(ev.id || "");
+        img.src = appUrl("/api/ai/event.jpg?id=" + encodeURIComponent(ev.id || ""));
         img.alt = ev.class || "event";
         img.loading = "lazy";
         img.style.cssText = "width:108px;height:61px;object-fit:cover;border-radius:6px;background:#000";
@@ -2027,12 +2274,101 @@ __SVG_SPRITE__
     if(r.ok && r.data) renderAiEvents(r.data);
   }
 
+  let rtspState = { username: "admin", port: 554, auth_required: false, auth_mode: "both", password_set: false, ch0_path: "ch0", ch1_path: "ch1" };
+  let onvifState = { enabled: true, discovery: true, events: true, media2: false, auth_required: false, sync_rtsp: true, username: "admin", password_set: false, custom_password_set: false };
+
+  function renderStreamUrls(hostOpt){
+    const host = hostOpt || cameraIp || location.hostname || "camera-ip";
+    const port = Number(rtspState.port || 554);
+    const c0 = rtspState.ch0_path || "ch0";
+    const c1 = rtspState.ch1_path || "ch1";
+    const cred = rtspState.auth_required ? ((rtspState.username || "admin") + ":<password>@") : "";
+    const onvifLine = onvifState.enabled
+      ? ("http://" + host + "/onvif/device_service" + (onvifState.auth_required ? ("  (user: " + (onvifState.username || rtspState.username || "admin") + ")") : "  (open / no auth)"))
+      : "ONVIF disabled";
+    const el = $("rtsp_urls");
+    if(el){
+      el.textContent = "rtsp://" + cred + host + ":" + port + "/" + c0 + "  (Main)\n"
+        + "rtsp://" + cred + host + ":" + port + "/" + c1 + "  (Sub)\n"
+        + onvifLine;
+    }
+  }
+
+  function applyAuthState(a){
+    if(!a) return;
+    const en = !!a.auth_enabled;
+    const u = a.username || "admin";
+    if($("pw_user") && document.activeElement !== $("pw_user")) $("pw_user").value = u;
+    if($("auth_pill")){
+      $("auth_pill").className = en ? "pill ok" : "pill";
+      $("auth_pill").textContent = en ? "Protected" : "Open";
+    }
+    if($("auth_note")){
+      $("auth_note").textContent = en
+        ? ("HTTP Basic Auth active for \"" + u + "\" · SSH & Fuss-Cam unlocked")
+        : "Open on local LAN — set a password to require login";
+    }
+    if($("btn_pw_clear")) $("btn_pw_clear").hidden = !en;
+    if(a.sync_rtsp_onvif !== undefined && $("sw_pw_sync")) setSwitch($("sw_pw_sync"), !!a.sync_rtsp_onvif);
+  }
+
+  async function refreshAuth(){
+    const r = await apiGet("/api/password");
+    if(r.ok && r.data) applyAuthState(r.data);
+  }
+
+  function applyRtspState(d){
+    if(!d) return;
+    rtspState = Object.assign({}, rtspState, d);
+    setSwitch($("sw_rtsp_auth"), !!d.auth_required);
+    if(d.auth_mode && $("cfg_rtsp_mode")) $("cfg_rtsp_mode").value = d.auth_mode;
+    if(d.username !== undefined && $("cfg_rtsp_user")) $("cfg_rtsp_user").value = d.username;
+    if(d.port !== undefined && $("cfg_rtsp_port")) $("cfg_rtsp_port").value = String(d.port);
+    if(d.ch0_path !== undefined && $("cfg_rtsp_ch0")) $("cfg_rtsp_ch0").value = d.ch0_path;
+    if(d.ch1_path !== undefined && $("cfg_rtsp_ch1")) $("cfg_rtsp_ch1").value = d.ch1_path;
+    renderStreamUrls();
+  }
+
+  async function refreshRtsp(){
+    const r = await apiGet("/api/rtsp");
+    if(r.ok && r.data) applyRtspState(r.data);
+  }
+
+  function syncOnvifCredRows(){
+    const sync = $("sw_onvif_sync") && $("sw_onvif_sync").getAttribute("aria-checked") === "true";
+    if($("onvif_cred_u_row")) $("onvif_cred_u_row").hidden = sync;
+    if($("onvif_cred_p_row")) $("onvif_cred_p_row").hidden = sync;
+  }
+
+  function applyOnvifState(d){
+    if(!d) return;
+    onvifState = Object.assign({}, onvifState, d);
+    setSwitch($("sw_onvif_en"), d.enabled !== false);
+    setSwitch($("sw_onvif_disc"), d.discovery !== false);
+    setSwitch($("sw_onvif_ev"), d.events !== false);
+    setSwitch($("sw_onvif_m2"), !!d.media2);
+    setSwitch($("sw_onvif_auth"), !!d.auth_required);
+    setSwitch($("sw_onvif_sync"), d.sync_rtsp !== false);
+    if($("cfg_onvif_user")) $("cfg_onvif_user").value = d.custom_username || (d.sync_rtsp === false ? (d.username || "") : "");
+    syncOnvifCredRows();
+    renderStreamUrls();
+  }
+
+  async function refreshOnvif(){
+    const r = await apiGet("/api/onvif");
+    if(r.ok && r.data) applyOnvifState(r.data);
+  }
+
   async function refreshStreamConfig(){
     const r = await apiGet("/api/stream/config");
     if(r.ok && r.data){
       const d = r.data;
       if(d.codec && $("sc_codec")) $("sc_codec").value = d.codec;
-      if(d.resolution && $("sc_res")) $("sc_res").value = d.resolution;
+      if(d.resolution && $("sc_res")){
+        $("sc_res").value = d.resolution;
+        streamResLabel = d.resolution === "3mp" ? "3MP HD" : (d.resolution === "720p" ? "720p HD" : "1080p HD");
+        if($("mhd")) $("mhd").textContent = streamResLabel;
+      }
       if(d.bitrate !== undefined && $("sc_bitrate")) $("sc_bitrate").value = String(d.bitrate);
       if(d.fps !== undefined && $("sc_fps")) $("sc_fps").value = String(d.fps);
       [["brightness","iq_bri"],["contrast","iq_con"],["saturation","iq_sat"],["sharpness","iq_shp"]].forEach(([k,id]) => {
@@ -2041,11 +2377,13 @@ __SVG_SPRITE__
     }
   }
 
-  let otaPollTimer = null;
-  let wifiPollTimer = null;
   function applyOtaState(o){
     if(!o) return;
     if(o.status) $("sys_ota").textContent = o.status;
+    if(o.flashing === false && otaPollTimer){
+      clearInterval(otaPollTimer);
+      otaPollTimer = null;
+    }
     const box = $("ota_staged_box");
     const txt = $("ota_staged_txt");
     const isStaged = !!o.staged || !!(o.file && o.type);
@@ -2073,6 +2411,8 @@ __SVG_SPRITE__
         txt.appendChild(sd);
       }
       box.hidden = false;
+    } else if(box){
+      box.hidden = true;
     }
     if(o.log){
       $("ota_log").hidden = false;
@@ -2149,6 +2489,7 @@ __SVG_SPRITE__
       const d = r.data;
       if(d.name !== undefined) $("cfg_name").value = d.name;
       if(d.osd_label !== undefined) $("cfg_osd").value = d.osd_label;
+      if(d.osd_enabled !== undefined) setSwitch($("cfg_osd_en"), !!d.osd_enabled);
       setSwitch($("cfg_hflip"), !!d.hflip);
       setSwitch($("cfg_vflip"), !!d.vflip);
       if(d.bulb_backend) $("cfg_backend").value = d.bulb_backend;
@@ -2231,17 +2572,18 @@ __SVG_SPRITE__
     const sel = $("usb_flash_img");
     if(sel){
       const prev = sel.value || "auto";
-      sel.innerHTML = "";
+      sel.textContent = "";
       const o0 = document.createElement("option");
       o0.value = "auto";
-      o0.textContent = "Auto-detect firmware on SD";
+      o0.textContent = "Auto-detect firmware on SD / RAM drive";
       sel.appendChild(o0);
       const imgs = Array.isArray(u.images) ? u.images : [];
       imgs.forEach((im) => {
         const o = document.createElement("option");
         o.value = im.name;
         const mb = (Number(im.size || 0) / 1048576).toFixed(2);
-        o.textContent = im.name + " (" + mb + " MiB)";
+        const tag = im.source === "ramdisk" ? " [RAM]" : (im.source === "sd" ? " [SD]" : "");
+        o.textContent = im.name + tag + " (" + mb + " MiB)";
         sel.appendChild(o);
       });
       if(Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
@@ -2294,6 +2636,7 @@ __SVG_SPRITE__
   $("mhd").onclick = () => { sMode = "hd"; $("mhd").setAttribute("aria-pressed","true"); $("msd").setAttribute("aria-pressed","false"); startLiveStream(); };
   $("btalk").onclick = () => { startTalk(); };
   $("bmute").onclick = () => {
+    if(talkActive){ toast("Speaker muted during two-way talk"); return; }
     const vid = $("live_video");
     if(!vid) return;
     vid.muted = !vid.muted;
@@ -2301,7 +2644,7 @@ __SVG_SPRITE__
     $("bmute").setAttribute("aria-pressed", vid.muted ? "true" : "false");
     if(!vid.muted && vid.paused) vid.play().catch(() => {});
   };
-  $("brefresh").onclick = () => { startLiveStream(); toast("Reconnecting H.264 stream…"); };
+  $("brefresh").onclick = () => { startLiveStream(); toast("Reconnecting stream…"); };
 
   $("sw_bulb").onclick = async () => {
     const next = $("sw_bulb").getAttribute("aria-checked") !== "true";
@@ -2312,6 +2655,7 @@ __SVG_SPRITE__
   $("bulb_bright").onchange = async () => {
     const r = await apiPost("/api/hw", { floodlight: "1", brightness: $("bulb_bright").value });
     if(r.ok){ applyHwState(r.data); toast("Brightness " + $("bulb_bright").value + "%"); }
+    else { toast((r.data && r.data.error) || "Brightness update failed"); apiGet("/api/hw").then((hr) => { if(hr.ok) applyHwState(hr.data); }); }
   };
   document.querySelectorAll("[data-bright]").forEach((b) => {
     b.onclick = async () => {
@@ -2320,6 +2664,7 @@ __SVG_SPRITE__
       $("bulb_bright_val").textContent = v + "%";
       const r = await apiPost("/api/hw", { floodlight: "1", brightness: v });
       if(r.ok){ applyHwState(r.data); toast("Brightness " + v + "%"); }
+      else { toast((r.data && r.data.error) || "Brightness update failed"); apiGet("/api/hw").then((hr) => { if(hr.ok) applyHwState(hr.data); }); }
     };
   });
   document.querySelectorAll("#seg_ir button").forEach((b) => {
@@ -2327,6 +2672,7 @@ __SVG_SPRITE__
       const m = b.getAttribute("data-ir");
       const r = await apiPost("/api/hw", { ir_mode: m });
       if(r.ok){ applyHwState(r.data); toast("IR Mode: " + m); }
+      else { toast((r.data && r.data.error) || "IR mode change failed"); apiGet("/api/hw").then((hr) => { if(hr.ok) applyHwState(hr.data); }); }
     };
   });
   document.querySelectorAll("#seg_led button").forEach((b) => {
@@ -2334,12 +2680,26 @@ __SVG_SPRITE__
       const m = b.getAttribute("data-led");
       const r = await apiPost("/api/hw", { front_led: m });
       if(r.ok){ applyHwState(r.data); toast("Status LED: " + m); }
+      else { toast((r.data && r.data.error) || "LED mode change failed"); apiGet("/api/hw").then((hr) => { if(hr.ok) applyHwState(hr.data); }); }
     };
   });
   $("btn_siren").onclick = async () => {
     const next = !sirenOn;
+    if(sirenTimer){ clearTimeout(sirenTimer); sirenTimer = null; }
     const r = await apiPost("/api/hw", { siren: next ? "1" : "0", duration_sec: "15" });
-    if(r.ok){ applyHwState(r.data); toast(next ? "Siren sounding (15 s)" : "Siren stopped"); }
+    if(r.ok){
+      applyHwState(r.data);
+      toast(next ? "Siren sounding (15 s)" : "Siren stopped");
+      if(next){
+        sirenTimer = setTimeout(() => {
+          sirenTimer = null;
+          apiGet("/api/hw").then((hr) => { if(hr.ok) applyHwState(hr.data); });
+        }, 16000);
+      }
+    } else {
+      toast((r.data && r.data.error) || "Siren command failed");
+      apiGet("/api/hw").then((hr) => { if(hr.ok) applyHwState(hr.data); });
+    }
   };
   if($("bai_box")){
     $("bai_box").onclick = () => {
@@ -2347,10 +2707,12 @@ __SVG_SPRITE__
       try { localStorage.setItem("wyze_ai_overlay", aiOverlayVisible ? "1" : "0"); } catch(_) {}
       syncAiBoxButton();
       if(aiOverlayVisible){
+        aiLastSeq = -1;
         renderAiOverlay();
         if(curPage === "live") startAiLivePoll();
       } else {
-        renderAiOverlay();
+        stopAiLivePoll();
+        renderAiOverlay([]);
         updateAiStageBadge(false, null);
       }
       toast(aiOverlayVisible ? "Live AI boxes ON" : "Live AI boxes hidden");
@@ -2360,8 +2722,10 @@ __SVG_SPRITE__
     const next = $("sw_ai_en").getAttribute("aria-checked") !== "true";
     const r = await apiPost("/api/ai", { enabled: next ? "1" : "0" });
     if(r.ok){
+      aiLastSeq = -1;
       applyAiState(r.data);
-      if(next && curPage === "live") startAiLivePoll();
+      if(next && curPage === "live" && aiOverlayVisible) startAiLivePoll();
+      else if(!next) stopAiLivePoll();
       toast(next ? "T41 NNA AI Detection ON" : "T41 NNA AI Detection OFF");
     } else toast("AI toggle failed");
   };
@@ -2374,25 +2738,30 @@ __SVG_SPRITE__
   $("ai_thresh").onchange = async () => {
     const r = await apiPost("/api/ai", { threshold: $("ai_thresh").value });
     if(r.ok){ applyAiState(r.data); toast("AI threshold " + Math.round(Number($("ai_thresh").value) * 100) + "%"); }
+    else { toast((r.data && r.data.error) || "Threshold update failed"); refreshAi(); }
   };
   $("ai_interval").onchange = async () => {
     const v = $("ai_interval").value;
     const r = await apiPost("/api/ai", { interval_sec: v });
     if(r.ok){ applyAiState(r.data); toast(v === "0" ? "AI tracking set to Real-Time (~3 FPS)" : ("Background AI interval " + v + " s")); }
+    else { toast((r.data && r.data.error) || "Interval update failed"); refreshAi(); }
   };
   $("sw_ai_snap").onclick = async () => {
     const next = $("sw_ai_snap").getAttribute("aria-checked") !== "true";
     const r = await apiPost("/api/ai", { save_snapshot: next ? "1" : "0" });
     if(r.ok){ applyAiState(r.data); toast(next ? "Event snapshots ON" : "Event snapshots OFF"); }
+    else { toast((r.data && r.data.error) || "Setting failed"); refreshAi(); }
   };
   $("sw_ai_clip").onclick = async () => {
     const next = $("sw_ai_clip").getAttribute("aria-checked") !== "true";
     const r = await apiPost("/api/ai", { save_clip: next ? "1" : "0" });
     if(r.ok){ applyAiState(r.data); toast(next ? "10 s SD event clips ON" : "SD event clips OFF"); }
+    else { toast((r.data && r.data.error) || "Setting failed"); refreshAi(); }
   };
   $("ai_cooldown").onchange = async () => {
     const r = await apiPost("/api/ai", { cooldown_sec: $("ai_cooldown").value });
     if(r.ok){ applyAiState(r.data); toast("Alert cooldown " + $("ai_cooldown").value + " s"); }
+    else { toast((r.data && r.data.error) || "Cooldown update failed"); refreshAi(); }
   };
   $("btn_ai_wh_save").onclick = async () => {
     const url = ($("ai_webhook").value || "").trim();
@@ -2412,6 +2781,7 @@ __SVG_SPRITE__
   $("btn_ai_ev_clear").onclick = async () => {
     const r = await apiPost("/api/ai/events", { action: "clear" });
     if(r.ok){ toast("AI events cleared"); refreshAiEvents(); refreshAi(); }
+    else toast((r.data && r.data.error) || "Failed to clear AI events");
   };
   ["iq_bri","iq_con","iq_sat","iq_shp"].forEach((id) => {
     const el = $(id);
@@ -2432,6 +2802,7 @@ __SVG_SPRITE__
     });
     btn.disabled = false; btn.textContent = "Apply Stream & ISP";
     if(r.ok){
+      refreshStreamConfig();
       toast(r.data && r.data.restarting ? "Stream saved — restarting encoder…" : "ISP image settings applied live");
     } else {
       toast((r.data && r.data.error) || "Stream save failed");
@@ -2466,11 +2837,12 @@ __SVG_SPRITE__
     const btn = $("btn_ai_model_up");
     btn.disabled = true; btn.textContent = "Uploading…";
     try {
-      const resp = await fetch("/api/ai/model", {
+      const resp = await fetch(appUrl("/api/ai/model"), {
         method: "POST",
         headers: { "X-CCTV-Request": "1", "X-API-Key": "cctv-csrf-1", "Content-Type": "application/octet-stream" },
         body: file
       });
+      if(resp.status === 401){ handle401(); return; }
       const d = await resp.json().catch(() => ({}));
       if(resp.ok){ applyAiState(d); toast("AI model installed (" + Math.round(file.size / 1024) + " KB)"); }
       else toast(d.error || "Model upload failed");
@@ -2481,17 +2853,112 @@ __SVG_SPRITE__
     }
   };
 
-  ["cfg_hflip","cfg_vflip","fc_en","ip_dhcp","ssh_en","ota_keep_data"].forEach((id) => {
-    $(id).onclick = () => {
-      setSwitch($(id), $(id).getAttribute("aria-checked") !== "true");
+  ["cfg_osd_en","cfg_hflip","cfg_vflip","fc_en","ip_dhcp","ssh_en","ota_keep_data","sw_pw_sync","sw_rtsp_auth","sw_onvif_en","sw_onvif_disc","sw_onvif_ev","sw_onvif_m2","sw_onvif_auth","sw_onvif_sync"].forEach((id) => {
+    const el = $(id);
+    if(!el) return;
+    el.onclick = () => {
+      setSwitch(el, el.getAttribute("aria-checked") !== "true");
       if(id === "ip_dhcp") syncIpFields();
+      if(id === "sw_onvif_sync") syncOnvifCredRows();
     };
   });
   syncIpFields();
+  syncOnvifCredRows();
+
+  $("btn_copy_urls").onclick = async () => {
+    const txt = ($("rtsp_urls") && $("rtsp_urls").textContent) || "";
+    try {
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        await navigator.clipboard.writeText(txt);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = txt; document.body.appendChild(ta); ta.select();
+        document.execCommand("copy"); document.body.removeChild(ta);
+      }
+      toast("Stream URLs copied");
+    } catch(_) { toast("Copy failed"); }
+  };
+
+  $("btn_save_rtsp").onclick = async () => {
+    const auth = $("sw_rtsp_auth").getAttribute("aria-checked") === "true";
+    const user = $("cfg_rtsp_user").value.trim();
+    const pass = $("cfg_rtsp_pass").value;
+    const port = Number($("cfg_rtsp_port").value);
+    const ch0 = $("cfg_rtsp_ch0").value.trim();
+    const ch1 = $("cfg_rtsp_ch1").value.trim();
+    if(!/^[A-Za-z0-9._-]{1,32}$/.test(user)){ toast("RTSP username must be 1–32 letters/digits/._-"); return; }
+    if(auth && pass.length === 0 && !rtspState.password_set){ toast("Enter an RTSP password (4–64 characters) when enabling RTSP auth"); return; }
+    if(pass.length > 0 && (pass.length < 4 || pass.length > 64)){ toast("RTSP password must be 4–64 characters"); return; }
+    if(!Number.isInteger(port) || port < 1 || port > 65535){ toast("RTSP port must be 1–65535"); return; }
+    const badPath = (p) => !/^[A-Za-z0-9._/-]{1,32}$/.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("-") || p.includes("..");
+    if(badPath(ch0) || badPath(ch1)){ toast("Invalid RTSP stream path (no leading/trailing / or ..)"); return; }
+    const payload = {
+      auth_required: auth ? "1" : "0",
+      auth_mode: $("cfg_rtsp_mode").value,
+      username: user,
+      port: String(port),
+      ch0_path: ch0,
+      ch1_path: ch1
+    };
+    if(pass.length > 0) payload.password = pass;
+    const r = await apiPost("/api/rtsp", payload);
+    if(r.ok && r.data){
+      $("cfg_rtsp_pass").value = "";
+      applyRtspState(r.data);
+      refreshOnvif();
+      toast("RTSP settings saved — streamer restarting");
+    } else {
+      toast((r.data && (r.data.msg || r.data.error)) || "RTSP save failed");
+    }
+  };
+
+  $("btn_save_onvif").onclick = async () => {
+    const sync = $("sw_onvif_sync").getAttribute("aria-checked") === "true";
+    const auth = $("sw_onvif_auth").getAttribute("aria-checked") === "true";
+    const user = $("cfg_onvif_user").value.trim();
+    const pass = $("cfg_onvif_pass").value;
+    if(sync && auth && !rtspState.password_set){
+      toast("Set an Admin/RTSP password first, or turn off Use RTSP Credentials to enter custom ONVIF credentials");
+      return;
+    }
+    if(!sync && auth && !/^[A-Za-z0-9._-]{1,32}$/.test(user)){
+      toast("Enter an ONVIF username (1–32 letters/digits/._-)");
+      return;
+    }
+    if(!sync && auth && pass.length === 0 && !onvifState.custom_password_set){
+      toast("Enter an ONVIF password (4–64 characters) for custom ONVIF auth");
+      return;
+    }
+    if(!sync && pass.length > 0 && (pass.length < 4 || pass.length > 64)){
+      toast("ONVIF password must be 4–64 characters");
+      return;
+    }
+    const payload = {
+      enabled: $("sw_onvif_en").getAttribute("aria-checked") === "true" ? "1" : "0",
+      discovery: $("sw_onvif_disc").getAttribute("aria-checked") === "true" ? "1" : "0",
+      events: $("sw_onvif_ev").getAttribute("aria-checked") === "true" ? "1" : "0",
+      media2: $("sw_onvif_m2").getAttribute("aria-checked") === "true" ? "1" : "0",
+      auth_required: auth ? "1" : "0",
+      sync_rtsp: sync ? "1" : "0"
+    };
+    if(!sync){
+      if(user || !auth) payload.username = user;
+      if(pass.length > 0) payload.password = pass;
+    }
+    const r = await apiPost("/api/onvif", payload);
+    if(r.ok && r.data){
+      $("cfg_onvif_pass").value = "";
+      applyOnvifState(r.data);
+      toast("ONVIF settings saved");
+    } else {
+      toast((r.data && (r.data.msg || r.data.error)) || "ONVIF save failed");
+    }
+  };
 
   $("btn_save_cam").onclick = async () => {
     const r = await apiPost("/api/config", {
       name: $("cfg_name").value,
+      osd_enabled: $("cfg_osd_en").getAttribute("aria-checked") === "true" ? "1" : "0",
       osd_label: $("cfg_osd").value,
       hflip: $("cfg_hflip").getAttribute("aria-checked") === "true" ? "1" : "0",
       vflip: $("cfg_vflip").getAttribute("aria-checked") === "true" ? "1" : "0",
@@ -2660,7 +3127,10 @@ __SVG_SPRITE__
       if(gw && !validIpv4(gw)){ toast("Enter a valid Router Gateway IPv4"); return; }
       if(dns && !validIpv4(dns)){ toast("Enter a valid Local DNS IPv4"); return; }
     }
-    const r = await apiPost("/api/config", { dhcp: isDhcp ? "1" : "0", ip, mask, gw, dns });
+    const r = await apiPost("/api/config", isDhcp
+      ? { dhcp: "1", ip: "", mask: "255.255.255.0", gw: "", dns: "" }
+      : { dhcp: "0", ip, mask, gw, dns }
+    );
     toast(r.ok ? "IP settings saved" : ((r.data && (r.data.msg || r.data.error)) || "Save failed"));
     if(r.ok) refreshConfig();
   };
@@ -2671,20 +3141,38 @@ __SVG_SPRITE__
     if(r.ok) refreshTime();
   };
   $("btn_pw_save").onclick = async () => {
+    const user = ($("pw_user") && $("pw_user").value.trim()) || "admin";
     const p1 = $("pw_new").value, p2 = $("pw_cfm").value;
-    if(p1.length < 8){ toast("Password must be at least 8 characters"); return; }
+    if(!/^[A-Za-z0-9._-]{1,32}$/.test(user)){ toast("Username must be 1–32 letters/digits/._-"); return; }
+    if(p1.length < 8 || p1.length > 64){ toast("Password must be 8–64 characters"); return; }
     if(p1 !== p2){ toast("Passwords do not match"); return; }
-    const r = await apiPost("/api/password", { password: p1 });
-    if(r.ok){ $("pw_new").value = ""; $("pw_cfm").value = ""; toast("Admin password saved — Fuss-Cam unlocked & SSH enabled"); refreshStatus(); refreshSsh(); }
-    else toast((r.data && (r.data.msg || r.data.error)) || "Password update failed");
+    const sync = $("sw_pw_sync") && $("sw_pw_sync").getAttribute("aria-checked") === "true" ? "1" : "0";
+    const r = await apiPost("/api/password", { username: user, password: p1, sync_rtsp_onvif: sync });
+    if(r.ok){
+      $("pw_new").value = ""; $("pw_cfm").value = "";
+      toast("Password saved — reloading to apply login…");
+      waitUhttpdAndReload();
+    } else {
+      toast((r.data && (r.data.msg || r.data.error)) || "Password update failed");
+    }
   };
+  $("btn_pw_clear").onclick = async () => {
+    if(!window.confirm("Remove admin password? Web UI & API will be open on your local LAN and SSH will be disabled.")) return;
+    const r = await apiPost("/api/password", { action: "clear" });
+    if(r.ok){
+      toast("Password removed — reloading…");
+      waitUhttpdAndReload();
+    } else {
+      toast((r.data && (r.data.msg || r.data.error)) || "Failed to remove password");
+    }
+  };
+  if($("ssh_keys")) $("ssh_keys").addEventListener("input", () => { sshKeysDirty = true; });
   $("btn_ssh_save").onclick = async () => {
-    const r = await apiPost("/api/ssh", {
-      enabled: $("ssh_en").getAttribute("aria-checked") === "true" ? "1" : "0",
-      authorized_keys: $("ssh_keys").value
-    });
+    const payload = { enabled: $("ssh_en").getAttribute("aria-checked") === "true" ? "1" : "0" };
+    if(sshKeysDirty) payload.authorized_keys = $("ssh_keys").value;
+    const r = await apiPost("/api/ssh", payload);
     toast(r.ok ? "SSH settings saved" : ((r.data && (r.data.msg || r.data.error)) || "SSH update failed"));
-    if(r.ok) refreshSsh();
+    if(r.ok){ sshKeysDirty = false; refreshSsh(); }
   };
   $("console_auth_sw").onclick = async () => {
     const next = $("console_auth_sw").getAttribute("aria-checked") !== "true";
@@ -2693,6 +3181,7 @@ __SVG_SPRITE__
     else toast(r.data.msg || r.data.error || "Console setting failed");
   };
   $("btn_reboot").onclick = async () => {
+    if(!window.confirm("Reboot the camera now?")) return;
     const r = await apiPost("/api/reboot", {});
     toast(r.ok ? "Rebooting camera…" : (r.data.error || "Reboot failed"));
   };
@@ -2719,7 +3208,7 @@ __SVG_SPRITE__
     $("ota_prog_txt").textContent = "Uploading " + file.name + "…";
     $("btn_ota_upload").disabled = true;
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/ota/upload", true);
+    xhr.open("POST", appUrl("/api/ota/upload"), true);
     xhr.setRequestHeader("X-CCTV-Request", "1");
     xhr.setRequestHeader("X-API-Key", "cctv-csrf-1");
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
@@ -2732,6 +3221,7 @@ __SVG_SPRITE__
     };
     xhr.onload = () => {
       $("btn_ota_upload").disabled = false;
+      if(xhr.status === 401){ handle401(); return; }
       let d = {};
       try { d = JSON.parse(xhr.responseText || "{}"); } catch(_) {}
       if(xhr.status >= 200 && xhr.status < 300 && d.ok){
@@ -2879,7 +3369,8 @@ def build_setup_html() -> str:
     <h2 class="hdr">Security &amp; Preferences</h2>
     <div class="group">
       <div class="cell"><label class="lbl" for="s_name">Camera Name</label><input id="s_name" class="field" maxlength="32" value="wyze-bulbcam"></div>
-      <div class="cell"><label class="lbl" for="s_pw">Admin Password</label><input id="s_pw" class="field" type="password" maxlength="64" placeholder="Recommended, 8+ chars (enables SSH)"></div>
+      <div class="cell"><label class="lbl" for="s_user">Admin Username</label><input id="s_user" class="field" maxlength="32" value="admin" placeholder="admin" autocapitalize="off" spellcheck="false"></div>
+      <div class="cell"><label class="lbl" for="s_pw">Admin Password</label><input id="s_pw" class="field" type="password" maxlength="64" placeholder="Recommended, 8+ chars (protects UI/RTSP/ONVIF/SSH)"></div>
       <div class="cell"><label class="lbl" for="s_tz">Time Zone</label><select id="s_tz" class="field"></select><svg class="ic" style="width:14px;height:14px;color:var(--sub)"><use href="#i-down"/></svg></div>
       <div class="cell"><label class="lbl" for="s_fc">Private FussLink URL</label><input id="s_fc" class="field" maxlength="148" placeholder="Optional (stays disabled by default)"></div>
     </div>
@@ -2895,6 +3386,22 @@ def build_setup_html() -> str:
   "use strict";
   {UNIFIED_TZ_JS}
   const $ = (id) => document.getElementById(id);
+  const BASE = (function(){{
+    const p = location.pathname || "/";
+    const m = p.match(/^(\/proxy\/[^\/]+)/);
+    return m ? m[1] : "";
+  }})();
+  function appUrl(path){{
+    const s = String(path || "/");
+    if(/^https?:\/\//i.test(s) || (BASE && s.startsWith(BASE + "/"))) return s;
+    return BASE + (s.startsWith("/") ? s : ("/" + s));
+  }}
+  if(BASE){{
+    document.querySelectorAll('a[href^="/"]').forEach((a) => {{
+      const h = a.getAttribute("href");
+      if(h && !h.startsWith(BASE + "/")) a.setAttribute("href", appUrl(h));
+    }});
+  }}
   Object.keys(TZ).forEach((k) => {{ const o = document.createElement("option"); o.value = k; o.textContent = k; $("s_tz").appendChild(o); }});
   $("s_tz").value = "UTC";
 
@@ -2936,7 +3443,7 @@ def build_setup_html() -> str:
   }}
 
   $("s_qr_btn").onclick = () => {{
-    const raw = $("s_qr").value.trim();
+    const raw = $("s_qr").value.trim().replace(/^WIFI:/i, "");
     const sm = raw.match(/(?:^|;)S:((?:\\.|[^;])*)/);
     const pm = raw.match(/(?:^|;)P:((?:\\.|[^;])*)/);
     if(sm) $("s_ssid").value = unescapeQr(sm[1]);
@@ -2947,15 +3454,16 @@ def build_setup_html() -> str:
     $("s_rescan").disabled = true;
     $("s_rescan").textContent = "Scanning…";
     try {{
-      const r = await fetch("/api/wifi/scan");
+      const r = await fetch(appUrl("/api/wifi/scan"), {{ cache: "no-store" }});
+      if(!r.ok) throw new Error("HTTP " + r.status);
       const d = await r.json();
       renderNetworks(d.networks || []);
-    }} catch(_) {{}}
+    }} catch(_) {{ renderNetworks([]); }}
     $("s_rescan").disabled = false;
     $("s_rescan").textContent = "Rescan";
   }};
 
-  fetch("/api/setup/info").then((r) => r.json()).then((d) => {{
+  fetch(appUrl("/api/setup/info"), {{ cache: "no-store" }}).then((r) => {{ if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); }}).then((d) => {{
     if(d.name) $("s_name").value = d.name;
     if(d.firmware) $("setup_meta").textContent = (d.name || "Wyze Bulb Cam") + " · " + d.firmware;
     renderNetworks(d.networks || []);
@@ -2975,6 +3483,7 @@ def build_setup_html() -> str:
     $("setup_err").hidden = true;
     const ssid = $("s_ssid").value;
     const pass = $("s_pass").value;
+    const adminUser = ($("s_user") && $("s_user").value.trim()) || "admin";
     const adminPass = $("s_pw").value;
     const camName = $("s_name").value.trim() || "wyze-bulbcam";
     if(!ssid.trim() || ssid.length > 32 || /["\\\r\n]/.test(ssid)){{
@@ -2987,6 +3496,11 @@ def build_setup_html() -> str:
       $("setup_err").hidden = false;
       return;
     }}
+    if(adminPass.length > 0 && !/^[A-Za-z0-9._-]{{1,32}}$/.test(adminUser)){{
+      $("setup_err_t").textContent = "Admin username must be 1–32 letters, digits, or . _ -";
+      $("setup_err").hidden = false;
+      return;
+    }}
     if(adminPass.length > 0 && (adminPass.length < 8 || adminPass.length > 64)){{
       $("setup_err_t").textContent = "Admin password must be 8–64 characters (or leave blank to set later).";
       $("setup_err").hidden = false;
@@ -2995,13 +3509,13 @@ def build_setup_html() -> str:
     const tz = $("s_tz").value;
     const body = new URLSearchParams({{
       ssid, pass,
-      name: camName, admin_pass: adminPass,
+      name: camName, admin_user: adminUser, admin_pass: adminPass,
       tz_name: tz, tz_posix: TZ[tz] || "UTC0", fc_server: $("s_fc").value
     }}).toString();
     $("s_submit").disabled = true;
     $("s_submit").textContent = "Saving & Connecting…";
     try {{
-      const r = await fetch("/api/setup", {{
+      const r = await fetch(appUrl("/api/setup"), {{
         method: "POST",
         headers: {{ "Content-Type": "application/x-www-form-urlencoded", "X-CCTV-Request": "1", "X-API-Key": "cctv-csrf-1" }},
         body
@@ -3043,8 +3557,9 @@ def build_docs_html() -> str:
 <style>{APPLE_CSS.strip()}
 .docs-wrap{{max-width:860px;margin:0 auto;padding:18px 16px 40px;display:flex;flex-direction:column;gap:16px}}
 .meth{{display:inline-block;min-width:54px;text-align:center;padding:3px 8px;border-radius:6px;font:700 12px/1.3 ui-monospace,"SF Mono",monospace;color:#fff}}
-.meth.GET{{background:#007AFF}}
-.meth.POST{{background:#34C759}}
+.meth.GET{{background:#0066CC}}
+.meth.POST{{background:#1E7A35}}
+.meth.DELETE{{background:#D70015}}
 details.ep{{background:var(--card);border-radius:12px;overflow:hidden}}
 details.ep summary{{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;list-style:none}}
 details.ep .body{{padding:0 16px 14px;border-top:1px solid var(--sep);display:flex;flex-direction:column;gap:8px}}
@@ -3054,25 +3569,44 @@ details.ep .body{{padding:0 16px 14px;border-top:1px solid var(--sep);display:fl
 <header class="topbar">
   <div class="topbrand"><strong style="font-size:16px">Wyze Bulb Cam OpenAPI 3.0.3</strong></div>
   <div class="btnrow">
-    <a class="btn sm sec" href="/openapi.json" target="_blank">JSON</a>
+    <a class="btn sm sec" href="/openapi.json" target="_blank" rel="noopener noreferrer">JSON</a>
     <a class="btn sm" href="/">Dashboard</a>
   </div>
 </header>
 <main class="docs-wrap">
   <div>
     <h1 class="large" id="api_title">API Reference</h1>
-    <p class="subhead" id="api_desc">Zero-CDN Apple HIG interactive REST explorer. All POST endpoints enforce <code>X-CCTV-Request: 1</code>.</p>
+    <p class="subhead" id="api_desc">Zero-CDN Apple HIG interactive REST explorer. All POST &amp; DELETE endpoints enforce <code>X-CCTV-Request: 1</code>.</p>
   </div>
   <div id="ep_list" style="display:flex;flex-direction:column;gap:10px">Loading OpenAPI schema…</div>
 </main>
 <script>
 (function(){{
   "use strict";
-  fetch("/openapi.json").then((r) => r.json()).then((spec) => {{
+  const BASE = (function(){{
+    const p = location.pathname || "/";
+    const m = p.match(/^(\\/proxy\\/[^\\/]+)/);
+    return m ? m[1] : "";
+  }})();
+  function appUrl(path){{
+    const s = String(path || "/");
+    if(/^https?:\\/\\//i.test(s) || (BASE && s.startsWith(BASE + "/"))) return s;
+    return BASE + (s.startsWith("/") ? s : ("/" + s));
+  }}
+  if(BASE){{
+    document.querySelectorAll('a[href^="/"]').forEach((a) => {{
+      const h = a.getAttribute("href");
+      if(h && !h.startsWith(BASE + "/")) a.setAttribute("href", appUrl(h));
+    }});
+  }}
+  fetch(appUrl("/openapi.json"), {{ cache: "no-store" }}).then((r) => {{
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }}).then((spec) => {{
     document.getElementById("api_title").textContent = spec.info.title + " (" + spec.info.version + ")";
     document.getElementById("api_desc").textContent = spec.info.description;
     const list = document.getElementById("ep_list");
-    list.innerHTML = "";
+    list.textContent = "";
     Object.entries(spec.paths || {{}}).forEach(([path, methods]) => {{
       Object.entries(methods).forEach(([m, op]) => {{
         const M = m.toUpperCase();
@@ -3080,7 +3614,7 @@ details.ep .body{{padding:0 16px 14px;border-top:1px solid var(--sep);display:fl
         det.className = "ep";
         const sum = document.createElement("summary");
         const mb = document.createElement("span");
-        mb.className = "meth " + (M === "POST" ? "POST" : "GET");
+        mb.className = "meth " + (M === "DELETE" ? "DELETE" : (M === "POST" ? "POST" : "GET"));
         mb.textContent = M;
         const pc = document.createElement("code");
         pc.style.fontSize = "13.5px";
@@ -3096,12 +3630,40 @@ details.ep .body{{padding:0 16px 14px;border-top:1px solid var(--sep);display:fl
         bdesc.className = "desc";
         bdesc.textContent = op.description || op.summary || "";
         bodyDiv.appendChild(bdesc);
+        let qIn = null;
+        if(Array.isArray(op.parameters) && op.parameters.length){{
+          const qHint = document.createElement("p");
+          qHint.className = "desc";
+          qHint.textContent = "Query params: " + op.parameters.map((p) => p.name + (p.required ? "*" : "")).join(", ");
+          bodyDiv.appendChild(qHint);
+          qIn = document.createElement("input");
+          qIn.className = "field left";
+          qIn.setAttribute("aria-label", "Query parameters for " + M + " " + path);
+          qIn.style.cssText = "border:1px solid var(--sep);border-radius:8px;padding:7px 10px;max-width:none";
+          qIn.placeholder = op.parameters.map((p) => p.name + "=").join("&");
+          bodyDiv.appendChild(qIn);
+        }}
         let ta = null;
+        const rbContent = (op.requestBody && op.requestBody.content) || {{}};
+        const isBinary = !!rbContent["application/octet-stream"] && !rbContent["application/x-www-form-urlencoded"];
         if(M === "POST"){{
+          const formProps = rbContent["application/x-www-form-urlencoded"] && rbContent["application/x-www-form-urlencoded"].schema && rbContent["application/x-www-form-urlencoded"].schema.properties;
+          if(formProps){{
+            const pHint = document.createElement("p");
+            pHint.className = "desc";
+            pHint.textContent = "Form fields: " + Object.keys(formProps).join(", ");
+            bodyDiv.appendChild(pHint);
+          }} else if(isBinary){{
+            const pHint = document.createElement("p");
+            pHint.className = "desc";
+            pHint.textContent = "Raw binary upload (Content-Type: application/octet-stream)";
+            bodyDiv.appendChild(pHint);
+          }}
           ta = document.createElement("textarea");
           ta.className = "codein";
+          ta.setAttribute("aria-label", "Request body for " + M + " " + path);
           ta.rows = 2;
-          ta.placeholder = "key=value&key2=value2";
+          ta.placeholder = isBinary ? "(Raw binary body — use dashboard upload or curl --data-binary)" : "key=value&key2=value2";
           bodyDiv.appendChild(ta);
         }}
         const brow = document.createElement("div");
@@ -3119,17 +3681,32 @@ details.ep .body{{padding:0 16px 14px;border-top:1px solid var(--sep);display:fl
         det.appendChild(sum);
         det.appendChild(bodyDiv);
         tryBtn.onclick = async () => {{
-          const opts = {{ method: M, headers: {{ "Accept": "application/json" }} }};
-          if(M === "POST"){{
-            opts.headers["Content-Type"] = "application/x-www-form-urlencoded";
+          const ac = new AbortController();
+          const opts = {{ method: M, signal: ac.signal, headers: {{ "Accept": "application/json" }} }};
+          if(M === "POST" || M === "DELETE"){{
             opts.headers["X-CCTV-Request"] = "1";
             opts.headers["X-API-Key"] = "cctv-csrf-1";
+          }}
+          if(M === "POST"){{
+            opts.headers["Content-Type"] = isBinary ? "application/octet-stream" : "application/x-www-form-urlencoded";
             opts.body = ta ? ta.value : "";
           }}
-          const r = await fetch(path, opts);
-          const txt = await r.text();
+          const qs = (qIn && qIn.value.trim()) ? ("?" + qIn.value.trim().replace(/^\\?/, "")) : "";
           out.hidden = false;
-          out.textContent = "HTTP " + r.status + "\\n" + txt;
+          out.textContent = "Requesting…";
+          try {{
+            const r = await fetch(appUrl(path + qs), opts);
+            const ct = (r.headers.get("content-type") || "").toLowerCase();
+            if(ct.startsWith("video/") || ct.startsWith("multipart/") || ct.startsWith("image/") || ct.startsWith("application/octet-stream")){{
+              try {{ ac.abort(); }} catch(_) {{}}
+              out.textContent = "HTTP " + r.status + " (" + ct + ")\\nBinary/streaming response headers verified (stream closed safely).";
+              return;
+            }}
+            const txt = await r.text();
+            out.textContent = "HTTP " + r.status + "\\n" + txt.slice(0, 16384);
+          }} catch(err) {{
+            out.textContent = "Request failed: " + (err && err.message ? err.message : String(err));
+          }}
         }};
         list.appendChild(det);
       }});
@@ -3143,13 +3720,59 @@ details.ep .body{{padding:0 16px 14px;border-top:1px solid var(--sep);display:fl
 
 
 def build_openapi() -> dict:
-    def op(summary: str, desc: str = "", params: list | None = None) -> dict:
-        o = {
+    def op(
+        summary: str,
+        desc: str = "",
+        params: list | None = None,
+        query_params: list | None = None,
+        binary: bool = False,
+        binary_required: bool = True,
+        resp_ct: str = "application/json",
+        public: bool = False,
+        csrf: bool = False,
+        errors: list[str] | None = None,
+    ) -> dict:
+        o: dict = {
             "summary": summary,
             "description": desc or summary,
-            "responses": {"200": {"description": "OK"}},
+            "responses": {
+                "200": {
+                    "description": "OK",
+                    "content": {resp_ct: {"schema": {"type": "string", "format": "binary"} if resp_ct != "application/json" else {"type": "object"}}},
+                }
+            },
         }
-        if params:
+        err_list = errors if errors is not None else (["405"] if public else ["401", "405"])
+        for code in err_list:
+            o["responses"][code] = {"description": {"400": "Bad Request", "401": "Unauthorized", "403": "Forbidden", "404": "Not Found", "405": "Method Not Allowed", "409": "Conflict", "413": "Payload Too Large", "502": "Bad Gateway", "503": "Service Unavailable", "504": "Gateway Timeout", "507": "Insufficient Storage"}.get(code, "Error")}
+        if public:
+            o["security"] = []
+        param_list: list[dict] = []
+        if csrf:
+            param_list.append({"$ref": "#/components/parameters/CsrfHeader"})
+        if query_params:
+            param_list.extend(
+                {
+                    "name": qp[0],
+                    "in": "query",
+                    "required": bool(qp[2]) if len(qp) > 2 else False,
+                    "description": qp[1],
+                    "schema": {"type": "string"},
+                }
+                for qp in query_params
+            )
+        if param_list:
+            o["parameters"] = param_list
+        if binary:
+            o["requestBody"] = {
+                "required": binary_required,
+                "content": {
+                    "application/octet-stream": {
+                        "schema": {"type": "string", "format": "binary"}
+                    }
+                },
+            }
+        elif params:
             o["requestBody"] = {
                 "content": {
                     "application/x-www-form-urlencoded": {
@@ -3162,6 +3785,16 @@ def build_openapi() -> dict:
             }
         return o
 
+    password_path_item = {
+        "get": op("Read Web UI/API Basic Auth status, admin username, and RTSP/ONVIF sync preference"),
+        "post": op(
+            "Set admin username/password (protects Web UI, REST API, SSH, Fuss-Cam, and optionally syncs RTSP/ONVIF) or remove password (action=clear)",
+            params=["username", "admin_user", "password", "admin_pass", "sync_rtsp_onvif", "action"],
+            csrf=True,
+            errors=["400", "401", "403", "405", "409"],
+        ),
+    }
+
     return {
         "openapi": "3.0.3",
         "info": {
@@ -3169,103 +3802,245 @@ def build_openapi() -> dict:
             "version": "1.0.0",
             "description": (
                 "HTTP (:80) and mbedTLS HTTPS (:443) REST API for Wyze Bulb Cam (Ingenic T41NQ, GC3003A, ATBM6062S) "
-                "with E26 white floodlight PWM/GPIO dimming, IR-cut night vision, deterrent siren, UDCP v1 Fuss-Cam Cloud "
-                "(air-gapped enabled=0 by default, HTTP 403 until admin password is set), RTSP (:554/ch0 & /ch1), and ONVIF."
+                "with E26 white floodlight PWM7 dimming, IR-cut night vision, deterrent siren, UDCP v1 Fuss-Cam Cloud "
+                "(air-gapped enabled=0 by default, HTTP 403 until admin password is set), configurable HTTP Basic Auth, "
+                "configurable RTSP (:554/ch0 & /ch1), and configurable ONVIF."
             ),
         },
+        "security": [{"BasicAuth": []}],
+        "components": {
+            "securitySchemes": {
+                "BasicAuth": {"type": "http", "scheme": "basic"},
+            },
+            "parameters": {
+                "CsrfHeader": {
+                    "name": "X-CCTV-Request",
+                    "in": "header",
+                    "required": True,
+                    "description": "CSRF protection header required on all POST/DELETE endpoints (value: 1)",
+                    "schema": {"type": "string", "enum": ["1"]},
+                }
+            },
+        },
         "paths": {
-            "/api/status": {"get": op("Device status, firmware version, air-gap state, and capabilities")},
+            "/api/status": {"get": op("Device status, LAN IP, firmware version, air-gap state, and capabilities")},
             "/api/hw": {
                 "get": op("Read E26 floodlight bulb, brightness, IR mode, status LED, and siren state"),
                 "post": op("Control E26 floodlight, brightness (1-100), IR mode, status LED, or siren",
-                           params=["floodlight", "brightness", "ir_mode", "front_led", "siren", "duration_sec"]),
+                           params=["floodlight", "brightness", "ir_mode", "front_led", "siren", "duration_sec"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405"]),
             },
             "/api/config": {
-                "get": op("Read camera, OSD, network, and bulb backend configuration"),
-                "post": op("Update camera name, OSD label, flip, bulb driver backend, or IPv4 settings",
-                           params=["name", "osd_label", "hflip", "vflip", "bulb_backend", "pwm_channel", "enable_gpio", "dhcp", "ip", "mask", "gw", "dns"]),
+                "get": op("Read camera, OSD watermark, network, lighting, and bulb backend configuration"),
+                "post": op("Update camera name, OSD watermark enable/label, flip, NTP/TZ, LED/floodlight/brightness, bulb driver backend, or IPv4 settings",
+                           params=["name", "osd_enabled", "osd_label", "label", "ntp", "tz", "led", "floodlight", "brightness", "hflip", "vflip", "bulb_backend", "pwm_channel", "enable_gpio", "dhcp", "ip", "mask", "gw", "dns"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405"]),
             },
             "/api/fusscam": {
-                "get": op("Read Fuss-Cam Cloud (UDCP v1) status (HTTP 403 until admin password is set)"),
+                "get": op("Read Fuss-Cam Cloud (UDCP v1) status (HTTP 403 until admin password is set)", errors=["401", "403", "405"]),
                 "post": op("Configure, pair, or unpair Fuss-Cam Cloud (HTTP 403 until admin password is set)",
-                           params=["action", "enabled", "server", "label", "stream"]),
+                           params=["action", "enabled", "server", "label", "stream"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405", "502"]),
             },
             "/api/fusscam/ca": {
-                "get": op("Check whether a custom self-hosted Root CA PEM is installed"),
+                "get": op("Check whether a custom self-hosted Root CA PEM is installed", errors=["401", "403", "405"]),
                 "post": op("Upload or clear custom self-hosted Root CA PEM (HTTP 403 until admin password is set)",
-                           params=["pem", "clear"]),
+                           params=["pem", "clear"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405"]),
             },
             "/api/wifi/scan": {"get": op("Scan nearby 2.4 GHz Wi-Fi networks (ATBM6062S live wpa_cli/iwlist or pre-AP cache)")},
             "/api/wifi": {
                 "get": op("Read Wi-Fi connection status, mode (portal/client), SSID, IPv4, RSSI, and apply progress"),
-                "post": op("Validate, save, and apply 2.4 GHz Wi-Fi STA credentials (tears down Setup AP and switches to STA)", params=["ssid", "pass"]),
+                "post": op("Validate, save, and apply 2.4 GHz Wi-Fi STA credentials (tears down Setup AP and switches to STA)",
+                           params=["ssid", "pass"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405"]),
             },
             "/api/time": {
                 "get": op("Read configured IANA/POSIX time zone, NTP server, and current UTC clock"),
-                "post": op("Configure IANA/POSIX time zone and NTP server (persisted via Thingino timectl)", params=["tz_name", "tz_posix", "ntp"]),
+                "post": op("Configure IANA/POSIX time zone and NTP server (persisted via Thingino timectl)",
+                           params=["tz_name", "tz_posix", "ntp"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405"]),
             },
-            "/api/password": {"post": op("Set local admin/root password (min 8 chars; unlocks /api/fusscam and auto-enables Dropbear SSH)", params=["password"])},
+            "/api/password": password_path_item,
+            "/api/auth": password_path_item,
+            "/api/rtsp": {
+                "get": op("Read RTSP authentication requirement, auth mode (digest, both, or basic), username, port, and stream paths (never returns plaintext password)"),
+                "post": op(
+                    "Configure RTSP authentication, auth mode (digest|both|basic), username, password, port, and ch0/ch1 endpoints (updates ONVIF URIs and restarts Prudynt)",
+                    params=["auth_required", "auth_mode", "username", "password", "port", "ch0_path", "ch1_path"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405"],
+                ),
+            },
+            "/api/onvif": {
+                "get": op("Read ONVIF enabled state, WS-Discovery, events, Media2, auth requirement, and credential sync mode"),
+                "post": op(
+                    "Enable/disable ONVIF, WS-Discovery, events, Media2 (H.265), authentication requirement, or custom ONVIF username/password",
+                    params=["enabled", "discovery", "events", "media2", "auth_required", "sync_rtsp", "username", "password"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405"],
+                ),
+            },
             "/api/ssh": {
                 "get": op("Read Dropbear SSH enabled state and authorized keys count"),
-                "post": op("Enable/disable Dropbear SSH and update Ed25519 authorized_keys", params=["enabled", "authorized_keys"]),
+                "post": op("Enable/disable Dropbear SSH (requires admin password or SSH key) and update Ed25519 authorized_keys",
+                           params=["enabled", "authorized_keys"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405"]),
             },
             "/api/console": {
                 "get": op("Read serial console (UART ttyS1 & USB ttyGS0) login-prompt state"),
-                "post": op("Enable or disable login prompt on UART & USB serial consoles", params=["require_login"]),
+                "post": op("Enable or disable login prompt on UART & USB serial consoles",
+                           params=["require_login"],
+                           csrf=True,
+                           errors=["400", "401", "403", "405"]),
             },
-            "/api/stream.mp4": {"get": op("Live hardware H.264 fragmented MP4 stream (stream=sd 640x360 ch1 or stream=hd 1920x1080 ch0 + AAC)")},
-            "/api/stream.mjpg": {"get": op("Live multipart MJPEG fallback stream for browsers without MSE H.264 support (stream=sd or stream=hd)")},
+            "/api/stream.mp4": {
+                "get": op(
+                    "Live hardware H.264/H.265 fragmented MP4 stream (stream=sd 640x360 ch1 or stream=hd 1920x1080 ch0 + AAC)",
+                    query_params=[("stream", "sd or hd"), ("ch", "0 or 1")],
+                    resp_ct="video/mp4",
+                    errors=["401", "405", "503"],
+                )
+            },
+            "/api/stream.mjpg": {
+                "get": op(
+                    "Live multipart MJPEG fallback stream for browsers without MSE support (stream=sd or stream=hd)",
+                    query_params=[("stream", "sd or hd"), ("ch", "0 or 1")],
+                    resp_ct="multipart/x-mixed-replace",
+                    errors=["401", "405"],
+                )
+            },
             "/api/talk": {
                 "get": op("Check two-way speaking speaker output readiness (/run/prudynt/audio_out, 16 kHz mono s16le PCM)"),
-                "post": op("Stream raw 16 kHz mono signed 16-bit LE PCM audio chunk to camera speaker PA (GPIO 63) or stop (?action=stop)"),
+                "post": op(
+                    "Stream raw 16 kHz mono signed 16-bit LE PCM audio chunk to camera speaker PA (GPIO 63) or stop (?action=stop)",
+                    query_params=[("action", "stop to end playback"), ("rate", "Sample rate 8000-48000 (default 16000)"), ("append", "1 to queue, 0 to replace")],
+                    binary=True,
+                    binary_required=False,
+                    csrf=True,
+                    errors=["400", "401", "403", "405", "413", "503", "504"],
+                ),
             },
-            "/api/snapshot.jpg": {"get": op("Capture current JPEG snapshot from Prudynt-T")},
+            "/api/snapshot": {
+                "get": op(
+                    "Alias for /api/snapshot.jpg (NVR snapshot probe compatibility; supports ?token=<thingino-api.key>)",
+                    query_params=[("stream", "hd or sd"), ("token", "Optional ONVIF API token")],
+                    resp_ct="image/jpeg",
+                )
+            },
+            "/api/snapshot.jpg": {
+                "get": op(
+                    "Capture current JPEG snapshot from Prudynt-T (supports ?token=<thingino-api.key> for ONVIF GetSnapshotUri)",
+                    query_params=[("stream", "hd or sd"), ("token", "Optional ONVIF API token")],
+                    resp_ct="image/jpeg",
+                )
+            },
             "/api/events": {"get": op("List recent UDCP v1 camera events (/run/fusslink/events.jsonl)")},
             "/api/ai/live": {
-                "get": op("Ultra-fast live T41 NNA detection feed (<5 ms, enables adaptive ~3 FPS tracking while polled)"),
+                "get": op("Ultra-fast live T41 NNA detection feed (<5 ms, enables adaptive ~3 FPS tracking while polled and AI is enabled)"),
             },
             "/api/ai": {
                 "get": op("Read Ingenic T41 NNA hardware status, Mars model state, config, webhook, and latest object detections"),
                 "post": op(
                     "Configure T41 NNA AI detection/webhook or trigger immediate inference (action=detect) or webhook test (action=test_webhook)",
                     params=["action", "enabled", "threshold", "interval_sec", "floodlight_on_person", "floodlight_hold_sec", "save_snapshot", "save_clip", "cooldown_sec", "webhook_url"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405", "503"],
                 ),
             },
             "/api/ai/events": {
                 "get": op("List saved T41 NNA AI detection events (microSD or RAM ring)"),
-                "post": op("Clear saved AI detection events (action=clear)", params=["action"]),
-                "delete": op("Delete all saved AI detection snapshots and metadata"),
+                "post": op("Clear saved AI detection events (action=clear)", params=["action"], csrf=True, errors=["400", "401", "403", "405"]),
+                "delete": op("Delete all saved AI detection snapshots, clips, and metadata", csrf=True, errors=["401", "403", "405"]),
             },
             "/api/ai/event.jpg": {
-                "get": op("Download saved JPEG snapshot for a specific AI event (?id=<event_id>)"),
+                "get": op(
+                    "Download saved JPEG snapshot for a specific AI event (?id=<event_id>)",
+                    query_params=[("id", "AI event identifier (e.g. ai-1700000001)", True)],
+                    resp_ct="image/jpeg",
+                    errors=["400", "401", "404", "405"],
+                ),
             },
             "/api/ai/model": {
-                "post": op("Upload raw binary .mars neural network model (<=4 MiB, MARS magic verified) to /etc/models/tinydet.mars"),
+                "post": op(
+                    "Upload raw binary .mars neural network model (<=4 MiB, MARS magic verified) to /etc/models/tinydet.mars",
+                    binary=True,
+                    csrf=True,
+                    errors=["400", "401", "403", "405", "409", "413", "507"],
+                ),
             },
             "/api/stream/config": {
                 "get": op("Read OpenIMP video stream (codec, resolution, bitrate, fps) and open-tx-isp IQ settings"),
                 "post": op(
                     "Configure OpenIMP codec (H264/H265), resolution (1080p/720p/3mp), bitrate, fps, and live ISP IQ (brightness/contrast/saturation/sharpness)",
                     params=["codec", "resolution", "bitrate", "fps", "brightness", "contrast", "saturation", "sharpness"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405"],
                 ),
             },
             "/api/ota/status": {"get": op("Query Thingino firmware version, staged OTA image, and bootloader-safe flash progress")},
-            "/api/ota/upload": {"post": op("Stream raw binary firmware image (<=16 MiB: full .bin, rootfs.squashfs, or uImage) to RAM and verify magic/bounds")},
-            "/api/ota/flash": {"post": op("Flash staged kernel/rootfs update while keeping bootloader mtd0/mtd1 untouched (REQUIRES confirm=FLASH)", params=["confirm", "wipe_data"])},
+            "/api/ota/upload": {
+                "post": op(
+                    "Stream raw binary firmware image (<=16 MiB: full .bin, rootfs.squashfs, or uImage) to RAM and verify magic/bounds",
+                    binary=True,
+                    csrf=True,
+                    errors=["400", "401", "403", "405", "409", "413", "507"],
+                )
+            },
+            "/api/ota/flash": {
+                "post": op(
+                    "Flash staged kernel/rootfs update while keeping bootloader mtd0/mtd1 untouched (REQUIRES confirm=FLASH)",
+                    params=["confirm", "wipe_data"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405"],
+                )
+            },
             "/api/usb/storage": {
                 "get": op("Read USB composite gadget, microSD/RAM-drive mount/export state, active mode, and staged images"),
                 "post": op(
-                    "Switch USB storage mode (off|manual|auto_rw|auto_ro), export SD (rw|ro), export/free 20 MiB USB RAM drive (no SD needed), disconnect USB & mount, or flash (requires confirm=FLASH)",
-                    params=["action", "mode", "access", "size_mb", "image", "wipe_data", "full", "confirm"],
+                    "Switch USB storage mode (off|manual|auto_rw|auto_ro), export SD (rw|ro), export/free 20 MiB USB RAM drive (no SD needed), disconnect USB & mount, or bootloader-safe flash (requires confirm=FLASH)",
+                    params=["action", "mode", "access", "size_mb", "image", "wipe_data", "confirm"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405"],
                 ),
             },
             "/api/hwprobe": {"get": op("Read-only T41NQ GPIO/PWM/sensor/Wi-Fi hardware probe JSON")},
-            "/api/debug": {"get": op("Read system diagnostics, memory, and recent sanitized logs")},
+            "/api/debug": {"get": op("Read system diagnostics, Wi-Fi RSSI, memory, and uptime")},
+            "/api/adopt/info": {"get": op("Read unauthenticated NVR managed-adoption identity, platform, RTSP paths, and lightbulb capabilities", public=True, errors=["405"])},
+            "/api/adopt": {
+                "post": op(
+                    "Adopt camera into Fuss NVR managed mode: lock local Web UI splash, set NVR-managed admin/RTSP/ONVIF password, and sync name/NTP/TZ",
+                    params=["nvr_host", "nvr_ip", "admin_user", "admin_pass", "name", "ntp", "tz"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405", "409"],
+                )
+            },
+            "/api/unadopt": {
+                "post": op(
+                    "Release camera from Fuss NVR managed mode and re-enable local Web UI (optionally clearing admin/RTSP/ONVIF auth)",
+                    params=["clear_auth"],
+                    csrf=True,
+                    errors=["401", "403", "405", "409"],
+                )
+            },
             "/api/setup/info": {"get": op("Read first-boot setup info and cached 2.4 GHz Wi-Fi scan")},
-            "/api/setup": {"post": op("Apply first-boot Wi-Fi, admin password, timezone, and optional relay URL",
-                                      params=["ssid", "pass", "name", "admin_pass", "tz_name", "tz_posix", "fc_server"])},
-            "/api/reboot": {"post": op("Schedule clean device reboot")},
-            "/api/factory_reset": {"post": op("Factory reset device (REQUIRES confirm=RESET)", params=["confirm"])},
+            "/api/setup": {
+                "post": op(
+                    "Apply first-boot Wi-Fi, admin username/password, timezone, and optional relay URL",
+                    params=["ssid", "pass", "name", "admin_user", "admin_pass", "tz_name", "tz_posix", "fc_server"],
+                    csrf=True,
+                    errors=["400", "401", "403", "405"],
+                )
+            },
+            "/api/reboot": {"post": op("Schedule clean device reboot", csrf=True, errors=["401", "403", "405"])},
+            "/api/factory_reset": {"post": op("Factory reset device (REQUIRES confirm=RESET)", params=["confirm"], csrf=True, errors=["400", "401", "403", "405"])},
             "/openapi.json": {"get": op("Download OpenAPI 3.0.3 schema JSON")},
         },
     }
@@ -3289,6 +4064,8 @@ def validate_js_in_html(html: str, name: str) -> None:
 def validate_no_cdn(html: str, name: str) -> None:
     for bad in ("cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "fonts.googleapis.com", "bootstrapcdn"):
         assert bad not in html.lower(), f"{name}: forbidden CDN reference '{bad}'"
+    ext = re.findall(r'(?:src|href)\s*=\s*["\']https?://[^"\']+|url\(\s*["\']?https?://[^)]+', html, re.I)
+    assert not ext, f"{name}: forbidden external resource URLs: {ext}"
 
 
 def compact_html(html: str) -> str:

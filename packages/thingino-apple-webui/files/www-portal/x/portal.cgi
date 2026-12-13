@@ -1,15 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Captive Portal uhttpd -E handler:
-# - Dispatches /api and /api/* directly to /var/www/x/api.cgi so Apple HIG setup.html works in portal mode.
+# - Allowlists only first-boot setup endpoints (/api/setup, /api/setup/info, /api/wifi/scan).
+# - Blocks all other /api/* routes with 403 Forbidden.
 # - Redirects OS captive-portal probes (/generate_204, /hotspot-detect.html, /ncsi.txt, etc.) to /index.html.
 
 URI="${REQUEST_URI:-/}"
 PATH_ONLY="${URI%%\?*}"
 
 case "$PATH_ONLY" in
-	/api | /api/*)
+	/api/setup | /api/setup/info | /api/wifi/scan)
 		exec "${WYZE_API_CGI_BIN:-/var/www/x/api.cgi}"
+		;;
+	/api | /api/*)
+		printf 'Status: 403 Forbidden\r\n'
+		printf 'Content-Type: application/json; charset=utf-8\r\n'
+		printf 'Cache-Control: no-store\r\n'
+		printf 'Connection: close\r\n\r\n'
+		printf '{"ok":false,"error":"portal_route_blocked"}\n'
+		exit 0
 		;;
 esac
 

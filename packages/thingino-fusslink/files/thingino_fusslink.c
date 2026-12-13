@@ -108,6 +108,8 @@ static int udcp_exec_capture(const char *bin, char *const argv[], char *out, siz
     int pfd[2] = { -1, -1 };
     if (out && outsz > 1) {
         if (pipe(pfd) != 0) return -1;
+        (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+        (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
     }
     pid_t pid = fork();
     if (pid < 0) {
@@ -124,19 +126,33 @@ static int udcp_exec_capture(const char *bin, char *const argv[], char *out, siz
             if (devnull > 2) close(devnull);
         }
         if (pfd[1] >= 0) {
-            dup2(pfd[1], 1);
-            close(pfd[0]);
-            close(pfd[1]);
+            if (pfd[1] != 1) dup2(pfd[1], 1);
+            if (pfd[0] > 2) close(pfd[0]);
+            if (pfd[1] > 2) close(pfd[1]);
         }
         execv(bin, argv);
         _exit(127);
     }
     if (pfd[1] >= 0) close(pfd[1]);
+    int timed_out = 0;
+    struct timespec ts_start;
+    clock_gettime(CLOCK_MONOTONIC, &ts_start);
+    int64_t deadline_ms = (int64_t)ts_start.tv_sec * 1000 + ts_start.tv_nsec / 1000000 + 5000;
     if (pfd[0] >= 0) {
+        (void)fcntl(pfd[0], F_SETFL, O_NONBLOCK);
         size_t pos = 0;
         for (;;) {
+            struct timespec ts_now;
+            clock_gettime(CLOCK_MONOTONIC, &ts_now);
+            int64_t rem = deadline_ms - ((int64_t)ts_now.tv_sec * 1000 + ts_now.tv_nsec / 1000000);
+            if (rem <= 0) { timed_out = 1; break; }
+            struct pollfd pf = { .fd = pfd[0], .events = POLLIN };
+            int pr = poll(&pf, 1, (int)(rem > 500 ? 500 : rem));
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr < 0) break;
+            if (pr == 0) continue;
             ssize_t n = read(pfd[0], out + pos, outsz - 1 - pos);
-            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             if (n <= 0) break;
             pos += (size_t)n;
             if (pos + 1 >= outsz) break;
@@ -145,7 +161,25 @@ static int udcp_exec_capture(const char *bin, char *const argv[], char *out, siz
         close(pfd[0]);
     }
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (timed_out) {
+        (void)kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return -1;
+    }
+    for (;;) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) break;
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) return -1;
+        struct timespec ts_now;
+        clock_gettime(CLOCK_MONOTONIC, &ts_now);
+        if ((int64_t)ts_now.tv_sec * 1000 + ts_now.tv_nsec / 1000000 >= deadline_ms) {
+            (void)kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            return -1;
+        }
+        usleep(20000);
+    }
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
@@ -237,6 +271,25 @@ static int udcp_collect_state_json(const struct thingino_udcp_cfg *uc, char *out
     return udcp_format_state(&ust, out, outsz);
 }
 
+static void udcp_exec_detached(const char *bin, char *const argv[], unsigned int delay_sec) {
+    if (!bin || !bin[0] || access(bin, X_OK) != 0) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        (void)setsid();
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, 0);
+            dup2(dn, 1);
+            dup2(dn, 2);
+            if (dn > 2) close(dn);
+        }
+        for (int fd = 3; fd < 64; fd++) close(fd);
+        if (delay_sec > 0) sleep(delay_sec);
+        execv(bin, argv);
+        _exit(127);
+    }
+}
+
 static int udcp_dispatch_ctrl(const struct thingino_udcp_cfg *uc, const char *json,
                               char *resp_out, size_t resp_sz,
                               int *state_changed_out, char *state_out, size_t state_sz) {
@@ -323,17 +376,13 @@ static int udcp_dispatch_ctrl(const struct thingino_udcp_cfg *uc, const char *js
         }
         case UDCP_ACT_REBOOT: {
             char *argv[] = { "reboot", "-d", "2", NULL };
-            if (uc->reboot_bin && access(uc->reboot_bin, X_OK) == 0) {
-                (void)udcp_exec_capture(uc->reboot_bin, argv, NULL, 0);
-            }
+            udcp_exec_detached(uc->reboot_bin, argv, 1);
             msg = "Reboot scheduled";
             break;
         }
         case UDCP_ACT_FACTORY_RESET: {
             char *argv[] = { "cctv-factory-reset", "--delayed", NULL };
-            if (uc->reset_bin && access(uc->reset_bin, X_OK) == 0) {
-                (void)udcp_exec_capture(uc->reset_bin, argv, NULL, 0);
-            }
+            udcp_exec_detached(uc->reset_bin, argv, 1);
             msg = "Factory reset scheduled";
             break;
         }
@@ -782,20 +831,55 @@ static void signal_daemon_reload(const char *pid_path) {
 }
 
 /* ------------------------------------------------------------------ tiny JSON readers */
+/* Depth-aware key lookup matching ONLY depth-1 keys of the enclosing JSON object */
 static const char *json_find_val(const char *json, const char *key) {
-    char pat[80];
-    int pn = snprintf(pat, sizeof pat, "\"%s\"", key);
-    if (pn <= 0 || (size_t)pn >= sizeof pat) return NULL;
+    if (!json || !key || !key[0]) return NULL;
+    size_t klen = strlen(key);
     const char *p = json;
-    while ((p = strstr(p, pat)) != NULL) {
-        const char *q = p + pn;
-        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
-        if (*q == ':') {
-            q++;
-            while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
-            return q;
+    while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (*p != '{') return NULL;
+    int depth = 0;
+    int expect_key = 0;
+    while (*p) {
+        char ch = *p;
+        if (ch == '"') {
+            const char *start = p + 1;
+            const char *q = start;
+            while (*q && *q != '"') {
+                if (*q == '\\' && q[1]) q += 2;
+                else q++;
+            }
+            const char *after = (*q == '"') ? q + 1 : q;
+            if (depth == 1 && expect_key && *q == '"') {
+                const char *c = after;
+                while (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') c++;
+                if (*c == ':') {
+                    if ((size_t)(q - start) == klen && memcmp(start, key, klen) == 0) {
+                        c++;
+                        while (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') c++;
+                        return c;
+                    }
+                    expect_key = 0;
+                }
+            }
+            p = after;
+            continue;
         }
-        p += pn;
+        if (ch == '{') {
+            depth++;
+            if (depth == 1) expect_key = 1;
+        } else if (ch == '}') {
+            depth--;
+            if (depth <= 0) break;
+        } else if (ch == '[') {
+            depth++;
+        } else if (ch == ']') {
+            depth--;
+            if (depth < 0) break;
+        } else if (ch == ',' && depth == 1) {
+            expect_key = 1;
+        }
+        p++;
     }
     return NULL;
 }
@@ -1198,22 +1282,30 @@ static int http_post_json(const char *server_url, const char *path, const char *
     struct xport xp;
     if (xport_connect(&xp, host, port, use_tls, ca_file, 8000, errbuf, errsz) != 0) return -1;
 
+    char host_hdr[160];
+    if ((use_tls && port != 443) || (!use_tls && port != 80)) {
+        snprintf(host_hdr, sizeof host_hdr, "%s:%d", host, port);
+    } else {
+        snprintf(host_hdr, sizeof host_hdr, "%s", host);
+    }
     char req[1536];
     int req_len = snprintf(req, sizeof req,
                            "POST %s%s HTTP/1.1\r\n"
                            "Host: %s\r\n"
-                           "User-Agent: FussCamFirmware/1.0 (SWIFI-SE3KPT)\r\n"
+                           "User-Agent: FussCamFirmware/1.0 (WYZE-BULBCAM-T41NQ)\r\n"
                            "Accept-Language: en-US\r\n"
                            "Content-Type: application/json\r\n"
                            "Content-Length: %zu\r\n"
                            "Connection: close\r\n\r\n%s",
-                           base_path, path, host, strlen(json_body), json_body);
+                           base_path, path, host_hdr, strlen(json_body), json_body);
     if (req_len <= 0 || (size_t)req_len >= sizeof req ||
         xport_write_all(&xp, (const uint8_t *)req, (size_t)req_len, 8000) != 0) {
+        fl_zeroize(req, sizeof req);
         snprintf(errbuf, errsz, "HTTP request send failed");
         xport_close(&xp);
         return -1;
     }
+    fl_zeroize(req, sizeof req);
 
     char raw[8192];
     size_t got = 0;
@@ -1224,7 +1316,7 @@ static int http_post_json(const char *server_url, const char *path, const char *
         ssize_t r = xport_read_timeout(&xp, (uint8_t *)raw + got, sizeof raw - 1 - got, (int)left);
         if (r == 0) break;
         if (r < 0) {
-            if (got > 0) break;
+            fl_zeroize(raw, sizeof raw);
             snprintf(errbuf, errsz, "HTTP response read failed");
             xport_close(&xp);
             return -1;
@@ -1310,6 +1402,12 @@ static int ws_connect_relay(struct ws_conn *ws, const struct fl_config *cfg, con
     }
     base64_encode(rnd, sizeof rnd, ws_key, sizeof ws_key);
 
+    char host_hdr[160];
+    if ((use_tls && port != 443) || (!use_tls && port != 80)) {
+        snprintf(host_hdr, sizeof host_hdr, "%s:%d", host, port);
+    } else {
+        snprintf(host_hdr, sizeof host_hdr, "%s", host);
+    }
     char req[1024];
     int n = snprintf(req, sizeof req,
                      "GET %s/v1/relay/%s?mode=ws_fmp4 HTTP/1.1\r\n"
@@ -1319,10 +1417,12 @@ static int ws_connect_relay(struct ws_conn *ws, const struct fl_config *cfg, con
                      "Sec-WebSocket-Key: %s\r\n"
                      "Sec-WebSocket-Version: 13\r\n"
                      "X-Device-Secret: %s\r\n"
-                     "User-Agent: FussCamFirmware/1.0 (SWIFI-SE3KPT)\r\n\r\n",
-                     base_path, cfg->cam_id, host, ws_key, cfg->device_secret);
-    if (n <= 0 || (size_t)n >= sizeof req ||
-        xport_write_all(&ws->xp, (const uint8_t *)req, (size_t)n, 8000) != 0) {
+                     "User-Agent: FussCamFirmware/1.0 (WYZE-BULBCAM-T41NQ)\r\n\r\n",
+                     base_path, cfg->cam_id, host_hdr, ws_key, cfg->device_secret);
+    int wr_rc = (n <= 0 || (size_t)n >= sizeof req) ? -1
+                : xport_write_all(&ws->xp, (const uint8_t *)req, (size_t)n, 8000);
+    fl_zeroize(req, sizeof req);
+    if (wr_rc != 0) {
         snprintf(errbuf, errsz, "WSS upgrade send failed");
         xport_close(&ws->xp);
         return -1;
@@ -2544,20 +2644,18 @@ static void handle_ptz_msg(struct ws_conn *ws, const char *json,
     sanitize_id(raw_req, req_id, sizeof req_id);
     sanitize_id(raw_act, act, sizeof act);
 
-    /* Defense-in-depth scope enforcement */
-    if (scope[0]) {
-        if (!strcmp(scope, "view") || !strcmp(scope, "view_audio") ||
-            (strcmp(scope, "owner") && strcmp(scope, "view_ptz") && strcmp(scope, "view_audio_ptz"))) {
-            ptz_send_err(ws, to, req_id, act, "ptz_forbidden");
-            return;
-        }
-        int owner_only = !strcmp(act, "set_home") || !strcmp(act, "preset_set") ||
-                         !strcmp(act, "preset_remove") || !strcmp(act, "calibrate") ||
-                         !strcmp(act, "calibrate_abort");
-        if (owner_only && strcmp(scope, "owner") != 0) {
-            ptz_send_err(ws, to, req_id, act, "owner_only");
-            return;
-        }
+    /* Defense-in-depth fail-closed scope enforcement */
+    if (!scope[0] || !strcmp(scope, "view") || !strcmp(scope, "view_audio") ||
+        (strcmp(scope, "owner") && strcmp(scope, "view_ptz") && strcmp(scope, "view_audio_ptz"))) {
+        ptz_send_err(ws, to, req_id, act, "ptz_forbidden");
+        return;
+    }
+    int owner_only = !strcmp(act, "set_home") || !strcmp(act, "preset_set") ||
+                     !strcmp(act, "preset_remove") || !strcmp(act, "calibrate") ||
+                     !strcmp(act, "calibrate_abort");
+    if (owner_only && strcmp(scope, "owner") != 0) {
+        ptz_send_err(ws, to, req_id, act, "owner_only");
+        return;
     }
 
     if (!ptz_is_available(pc)) {
@@ -2931,15 +3029,21 @@ static int do_pair_register(const char *conf_path, const char *status_path, cons
     if (json_get_str(resp, "cam_id", cam_id, sizeof cam_id) != 0 ||
         json_get_str(resp, "device_secret", dev_sec, sizeof dev_sec) != 0 ||
         json_get_str(resp, "pair_code", pair_code, sizeof pair_code) != 0) {
+        fl_zeroize(resp, sizeof resp);
+        fl_zeroize(dev_sec, sizeof dev_sec);
+        fl_zeroize(cfg.device_secret, sizeof cfg.device_secret);
         snprintf(errbuf, errsz, "pair/start response missing required fields");
         return -1;
     }
     if (!valid_cam_id(cam_id) || !valid_device_secret(dev_sec) || !valid_pair_code(pair_code)) {
-        snprintf(errbuf, errsz, "pair/start response failed field validation");
+        fl_zeroize(resp, sizeof resp);
         fl_zeroize(dev_sec, sizeof dev_sec);
+        fl_zeroize(cfg.device_secret, sizeof cfg.device_secret);
+        snprintf(errbuf, errsz, "pair/start response failed field validation");
         return -1;
     }
     (void)json_get_int(resp, "expires_in_sec", &exp_sec);
+    fl_zeroize(resp, sizeof resp);
     if (exp_sec < 30 || exp_sec > 86400) exp_sec = 300;
 
     cfg.enabled = 1;
@@ -2947,6 +3051,7 @@ static int do_pair_register(const char *conf_path, const char *status_path, cons
     snprintf(cfg.device_secret, sizeof cfg.device_secret, "%s", dev_sec);
     fl_zeroize(dev_sec, sizeof dev_sec);
     if (fl_config_save(conf_path, &cfg) != 0) {
+        fl_zeroize(cfg.device_secret, sizeof cfg.device_secret);
         snprintf(errbuf, errsz, "failed saving %s", conf_path);
         return -1;
     }
@@ -2960,6 +3065,7 @@ static int do_pair_register(const char *conf_path, const char *status_path, cons
     write_status_file(status_path, &cfg, &st, ptz_avail);
 
     if (cfg_out) *cfg_out = cfg;
+    fl_zeroize(cfg.device_secret, sizeof cfg.device_secret);
     if (st_out) *st_out = st;
     return 0;
 }
@@ -3040,24 +3146,41 @@ static void udcp_poll_events_jsonl(struct ws_conn *ws, const char *events_file, 
     close(fd);
     if (n <= 0) return;
     buf[n] = '\0';
-    *offset_io += n;
+    char *last_nl = (char *)memrchr(buf, '\n', (size_t)n);
+    if (!last_nl) {
+        /* Skip overly long unterminated line only if buffer filled completely */
+        if ((size_t)n >= sizeof(buf) - 1) *offset_io += n;
+        return;
+    }
+    *last_nl = '\0';
+    *offset_io += (off_t)((last_nl - buf) + 1);
 
+    static int64_t s_last_sent_ts = 0;
+    static char s_last_sent_id[64] = "";
     char *line = buf;
     while (line && *line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = '\0';
-        char ev_type[32] = "", detail[128] = "", id[64] = "", iso[40] = "";
+        char ev_type[32] = "", detail[128] = "", id[64] = "", iso[40] = "", clip[96] = "";
         int64_t ts = (int64_t)time(NULL);
         if (udcp_json_get_str_simple(line, "event", ev_type, sizeof ev_type) == 0 &&
             udcp_valid_event_type(ev_type)) {
             (void)udcp_json_get_str_simple(line, "detail", detail, sizeof detail);
             (void)udcp_json_get_str_simple(line, "id", id, sizeof id);
             (void)udcp_json_get_str_simple(line, "iso", iso, sizeof iso);
+            (void)udcp_json_get_str_simple(line, "clip", clip, sizeof clip);
             (void)udcp_json_get_i64_simple(line, "ts", &ts);
             if (!id[0]) snprintf(id, sizeof id, "ev-%lld", (long long)ts);
+            /* Prevent 200-event replay storm when events.jsonl is trimmed from 241->200 lines */
+            if (ts < s_last_sent_ts || (ts == s_last_sent_ts && strcmp(id, s_last_sent_id) == 0)) {
+                line = nl ? nl + 1 : NULL;
+                continue;
+            }
             char frame[512];
-            if (udcp_format_cam_event(id, ts, iso, "", ev_type, detail, iso, frame, sizeof frame) > 0) {
+            if (udcp_format_cam_event(id, ts, iso, "", ev_type, detail, clip, frame, sizeof frame) > 0) {
                 if (ws_send_text(ws, frame) != 0) { ws->connected = 0; return; }
+                s_last_sent_ts = ts;
+                snprintf(s_last_sent_id, sizeof s_last_sent_id, "%s", id);
             }
         }
         line = nl ? nl + 1 : NULL;
@@ -3424,7 +3547,16 @@ static int run_daemon(const char *conf_path, const char *status_path, const char
         }
         if (ptz_st.cal_pid > 0) {
             (void)kill(ptz_st.cal_pid, SIGTERM);
-            (void)waitpid(ptz_st.cal_pid, NULL, WNOHANG);
+            int reaped = 0;
+            for (int w = 0; w < 20; w++) {
+                pid_t r = waitpid(ptz_st.cal_pid, NULL, WNOHANG);
+                if (r == ptz_st.cal_pid || (r < 0 && errno == ECHILD)) { reaped = 1; break; }
+                usleep(50000);
+            }
+            if (!reaped) {
+                (void)kill(ptz_st.cal_pid, SIGKILL);
+                while (waitpid(ptz_st.cal_pid, NULL, 0) < 0 && errno == EINTR) {}
+            }
             ptz_st.cal_pid = 0;
         }
         ptz_st.cal_active = 0;

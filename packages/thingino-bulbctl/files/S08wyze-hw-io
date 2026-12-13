@@ -21,11 +21,22 @@ start() {
 		devmem 0x10010148 32 0x8000 >/dev/null 2>&1 || true
 		devmem 0x10010154 32 0x8000 >/dev/null 2>&1 || true
 		devmem 0x100101a8 32 0x8000 >/dev/null 2>&1 || true
+		# Boost Port B drive strength on front status LEDs PB6 (GPIO 38, Blue) and PB7 (GPIO 39, Red/Yellow)
+		devmem 0x10011134 32 0xc0 >/dev/null 2>&1 || true
+		devmem 0x10011144 32 0xc0 >/dev/null 2>&1 || true
 		# Defensive I2C0 SDA (PA12, bit 12) recovery if a soft reboot interrupted an active sensor read
-		papin=$(devmem 0x10010000 32 2>/dev/null || echo "")
+		papin=$(devmem 0x10010000 32 2>/dev/null | tr -d ' \t\r\n' || echo "")
+		case "$papin" in
+			0x[0-9a-fA-F]*|0X[0-9a-fA-F]*|[0-9]*)
+				case "$papin" in
+					*[!0-9a-fA-FxX]*) papin="" ;;
+				esac
+				;;
+			*) papin="" ;;
+		esac
 		if [ -n "$papin" ] && [ $(( papin & 0x1000 )) -eq 0 ] && command -v gpio-diag >/dev/null 2>&1; then
 			log -c 15 "I2C0 SDA (PA12) held low across reboot; running 16-clock bus recovery"
-			if command -v sinfo >/dev/null 2>&1; then
+			if [ -c /dev/sinfo ] && command -v sinfo >/dev/null 2>&1; then
 				sinfo -b 0 -m 0 -r -1 -p -1 open gc3003a >/dev/null 2>&1 || true
 			fi
 			gpio-diag mode PA12 in >/dev/null 2>&1 || true
@@ -39,7 +50,7 @@ start() {
 			done
 			gpio-diag mode PA12 func1 >/dev/null 2>&1 || true
 			gpio-diag mode PA13 func1 >/dev/null 2>&1 || true
-			if command -v sinfo >/dev/null 2>&1; then
+			if [ -c /dev/sinfo ] && command -v sinfo >/dev/null 2>&1; then
 				sinfo -b 0 -m 0 -r -1 -p -1 release >/dev/null 2>&1 || true
 			fi
 		fi
@@ -50,6 +61,61 @@ start() {
 		usleep 100000
 		gpio set 72 1 >/dev/null 2>&1 || true
 		usleep 200000
+	fi
+	# One-time migration for units upgraded from v1.0.0 JFFS2 overlay (legacy PWM1/GPIO80/GPIO79 -> stock PWM7/PB16/GPIO48 + boot ON)
+	if command -v jct >/dev/null 2>&1 && [ -f /etc/thingino.json ]; then
+		_ch=$(jct /etc/thingino.json get bulb.pwm_channel 2>/dev/null | tr -d '"\r\n' || echo "")
+		_pg=$(jct /etc/thingino.json get bulb.pwm_gpio 2>/dev/null | tr -d '"\r\n' || echo "")
+		_eg=$(jct /etc/thingino.json get bulb.enable_gpio 2>/dev/null | tr -d '"\r\n' || echo "")
+		if [ "$_ch" = "1" ] && [ "$_pg" = "80" ] && [ "$_eg" = "79" ]; then
+			log -c 15 "Migrating legacy v1.0.0 bulb config to stock PWM7 (PB16 / GPIO 48, boot ON)"
+			jct /etc/thingino.json set bulb.pwm_channel 7 >/dev/null 2>&1 || true
+			jct /etc/thingino.json set bulb.pwm_gpio 48 >/dev/null 2>&1 || true
+			jct /etc/thingino.json set bulb.enable_gpio -1 >/dev/null 2>&1 || true
+			jct /etc/thingino.json set bulb.power true >/dev/null 2>&1 || true
+			jct /etc/thingino.json set gpio.led_w 48 >/dev/null 2>&1 || true
+			if [ -f /etc/wyze-bulb-ui.conf ] && grep -q '^pwm_channel=1$' /etc/wyze-bulb-ui.conf 2>/dev/null && grep -q '^enable_gpio=79$' /etc/wyze-bulb-ui.conf 2>/dev/null; then
+				sed -i 's/^pwm_channel=1$/pwm_channel=7/;s/^enable_gpio=79$/enable_gpio=-1/' /etc/wyze-bulb-ui.conf 2>/dev/null || true
+			fi
+		fi
+	fi
+	# One-time migration for units upgraded without an Admin Password so stale overlay onvif.json/prudynt.json doesn't stay on legacy defaults
+	if [ ! -f /etc/wyze-bulb-auth.conf ] && ! grep -q '^onvif_auth_required=' /etc/wyze-bulb-ui.conf 2>/dev/null; then
+		if command -v jct >/dev/null 2>&1 && [ -f /etc/onvif.json ]; then
+			_oa=$(jct /etc/onvif.json get server.auth_required 2>/dev/null | tr -d '"\r\n' || echo "")
+			_ou=$(jct /etc/onvif.json get server.username 2>/dev/null | tr -d '"\r\n' || echo "")
+			if [ "$_oa" = "true" ] && [ -z "$_ou" ]; then
+				log -c 15 "Migrating unconfigured ONVIF overlay config to open LAN mode (until Admin/ONVIF password is set)"
+				jct /etc/onvif.json set server.auth_required false >/dev/null 2>&1 || true
+			fi
+		fi
+		if command -v jct >/dev/null 2>&1 && [ -f /etc/prudynt.json ]; then
+			_ru=$(jct /etc/prudynt.json get rtsp.username 2>/dev/null | tr -d '"\r\n' || echo "")
+			_ra=$(jct /etc/prudynt.json get rtsp.auth_required 2>/dev/null | tr -d '"\r\n' || echo "")
+			if [ "$_ru" = "thingino" ] && [ "$_ra" != "true" ]; then
+				log -c 15 "Migrating legacy rtsp.username 'thingino' to 'admin' in overlay prudynt.json"
+				jct /etc/prudynt.json set rtsp.username admin >/dev/null 2>&1 || true
+			fi
+		fi
+	fi
+	# If adopted by Fuss NVR (managed=1), bind-mount zero-JFFS2 adopted splash over /var/www/index.html
+	if [ -f /etc/wyze-adopt.conf ] && grep -q '^managed=1$' /etc/wyze-adopt.conf 2>/dev/null; then
+		_nh=$(awk -F= '$1=="nvr_host"{sub(/^[^=]*=/,"");print;exit}' /etc/wyze-adopt.conf 2>/dev/null | tr -d '\r\n' | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g;s/"/\&quot;/g')
+		_cn=$(awk -F= '$1=="name"{sub(/^[^=]*=/,"");print;exit}' /etc/wyze-adopt.conf 2>/dev/null | tr -d '\r\n' | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g;s/"/\&quot;/g')
+		[ -n "$_nh" ] || _nh="Fuss NVR"
+		[ -n "$_cn" ] || _cn="Wyze Bulb Cam"
+		cat > /tmp/adopted-splash.html <<EOF
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Managed Camera</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0b0f;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;padding:24px;box-sizing:border-box}.card{max-width:440px;width:100%;background:#1c1c1e;border:1px solid rgba(255,255,255,.1);border-radius:20px;padding:28px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}.pill{display:inline-block;padding:4px 12px;border-radius:999px;background:rgba(191,90,242,.18);color:#da8fff;font-size:12px;font-weight:600;margin-bottom:14px}h1{margin:0 0 8px;font-size:22px;font-weight:700}p{margin:8px 0;color:#98989d;font-size:14px;line-height:1.5}code{background:rgba(255,255,255,.08);padding:2px 6px;border-radius:6px;color:#f5f5f7}</style></head><body><div class="card"><div class="pill">Managed &middot; Web UI Locked</div><h1>$_cn</h1><p>This Wyze Bulb Cam is adopted and centrally managed by <code>$_nh</code>.</p><p>Local Web UI access is locked. Manage floodlight, OSD, live view, and settings from your NVR, or hold the physical reset button for 20 seconds to factory reset.</p></div></body></html>
+EOF
+		chmod 0644 /tmp/adopted-splash.html 2>/dev/null || true
+		if [ -f /var/www/index.html ] && ! grep -qs ' /var/www/index.html ' /proc/mounts 2>/dev/null; then
+			mount -o bind /tmp/adopted-splash.html /var/www/index.html 2>/dev/null || true
+		fi
+	fi
+	# Turn on E26 white light bulb promptly (~2s after wall-switch power-on) per bulb.power default
+	if [ -x /usr/sbin/wyze-bulb-ctl ]; then
+		mkdir -p /run/wyze-bulb
+		/usr/sbin/wyze-bulb-ctl init >/dev/null 2>&1 || true
 	fi
 }
 
